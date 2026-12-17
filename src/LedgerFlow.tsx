@@ -1,11 +1,11 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   LayoutDashboard, ArrowLeftRight, Landmark, CreditCard, TrendingUp,
   PiggyBank, Repeat, HandCoins, BarChart3, Wallet, Target, Settings,
   Plus, Search, Download, Upload, Trash2, Edit3, Copy,
   X, AlertTriangle, Moon, Sun, Sparkles,
   ShieldCheck, Cloud, CloudOff, Database, CheckCircle2,
-  Menu, Info, Sliders, LogOut, RotateCcw, Scale, Eye, EyeOff, FolderSync
+  Menu, Info, Sliders, LogOut, RotateCcw, Scale, Eye, EyeOff, FolderSync, WifiOff, Tag
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip,
@@ -102,6 +102,67 @@ const formatDate = (isoDate, fmt = 'DD MMM YYYY') => {
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
+function getMonthKey(isoDate) {
+  return isoDate ? isoDate.slice(0, 7) : '';
+}
+
+function prevMonthKey(monthKey) {
+  if (!monthKey || monthKey.length < 7) return '';
+  const [y, m] = monthKey.split('-').map(Number);
+  const d = new Date(y, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function addMonthsToISO(startISO, monthsToAdd) {
+  const base = startISO ? new Date(startISO + 'T00:00:00') : new Date();
+  const targetMonthIndex = base.getMonth() + Number(monthsToAdd || 0);
+  const year = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+  const month = ((targetMonthIndex % 12) + 12) % 12;
+  const maxDayInMonth = new Date(year, month + 1, 0).getDate();
+  const clampedDay = Math.min(base.getDate(), maxDayInMonth);
+  const out = new Date(year, month, clampedDay);
+  return out.toISOString().slice(0, 10);
+}
+
+/* Fixed calendar schedule advancement (never blindly adds 30 days for monthly SIPs) */
+function computeNextDueDate(currentDueISO, frequency, dayOfMonth = null) {
+  const base = currentDueISO ? new Date(currentDueISO + 'T00:00:00') : new Date();
+  if (frequency === 'daily') {
+    base.setDate(base.getDate() + 1);
+    return base.toISOString().slice(0, 10);
+  }
+  if (frequency === 'weekly') {
+    base.setDate(base.getDate() + 7);
+    return base.toISOString().slice(0, 10);
+  }
+
+  let stepMonths = 1;
+  if (frequency === 'quarterly') stepMonths = 3;
+  else if (frequency === 'half_yearly') stepMonths = 6;
+  else if (frequency === 'yearly') stepMonths = 12;
+
+  const targetMonthIndex = base.getMonth() + stepMonths;
+  const year = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+  const month = ((targetMonthIndex % 12) + 12) % 12;
+  const maxDay = new Date(year, month + 1, 0).getDate();
+  const desiredDay = Number(dayOfMonth) || base.getDate();
+  const safeDay = Math.max(1, Math.min(desiredDay, maxDay));
+  return new Date(year, month, safeDay).toISOString().slice(0, 10);
+}
+
+function initialDueDateForSchedule(frequency, startDateISO, dayOfMonth) {
+  const today = todayISO();
+  if (frequency === 'monthly' && dayOfMonth) {
+    const dom = Math.max(1, Math.min(31, Number(dayOfMonth)));
+    const ref = new Date((startDateISO || today) + 'T00:00:00');
+    const maxDay = new Date(ref.getFullYear(), ref.getMonth() + 1, 0).getDate();
+    const candidate = new Date(ref.getFullYear(), ref.getMonth(), Math.min(dom, maxDay)).toISOString().slice(0, 10);
+    if (candidate >= (startDateISO || today)) return candidate;
+    return computeNextDueDate(candidate, 'monthly', dom);
+  }
+  return startDateISO || today;
+}
+
 /* ============================================================================
 2. DEFAULT CATEGORIES, TYPES & DEMO DATA (SCHEMA v1)
    ============================================================================ */
@@ -146,6 +207,7 @@ const createEmptyWorkspace = (prefs = {}) => ({
     theme: prefs.theme || 'light',
     accentColor: prefs.accentColor || 'indigo',
     onboardingComplete: prefs.onboardingComplete ?? false,
+    autoSync: prefs.autoSync ?? true,
     defaultAccountId: '',
     defaultPaymentMethod: 'UPI',
   },
@@ -164,7 +226,8 @@ const createEmptyWorkspace = (prefs = {}) => ({
 const createDemoWorkspace = () => {
   const now = new Date();
   const ym = (offsetMonths = 0, day = 1) => {
-    const d = new Date(now.getFullYear(), now.getMonth() + offsetMonths, day);
+    const maxDay = new Date(now.getFullYear(), now.getMonth() + offsetMonths + 1, 0).getDate();
+    const d = new Date(now.getFullYear(), now.getMonth() + offsetMonths, Math.min(day, maxDay));
     return d.toISOString().slice(0, 10);
   };
 
@@ -181,6 +244,7 @@ const createDemoWorkspace = () => {
       theme: 'light',
       accentColor: 'indigo',
       onboardingComplete: true,
+      autoSync: true,
       defaultAccountId: 'acc_hdfc',
       defaultPaymentMethod: 'UPI',
     },
@@ -190,8 +254,12 @@ const createDemoWorkspace = () => {
       { id: 'acc_hdfc', name: 'HDFC Savings', type: 'savings', institution: 'HDFC Bank', openingBalance: toPaise(145000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Primary salary account', archived: false },
       { id: 'acc_sbi', name: 'SBI Savings', type: 'savings', institution: 'State Bank of India', openingBalance: toPaise(85000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Emergency & backup savings', archived: false },
       { id: 'acc_cash', name: 'Cash in Hand', type: 'cash', institution: 'Wallet', openingBalance: toPaise(12000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Daily cash wallet', archived: false },
-      { id: 'acc_cc_regalia', name: 'HDFC Regalia Credit Card', type: 'credit_card', institution: 'HDFC Bank', openingBalance: toPaise(18500), openingDate: ym(-3, 1), currency: 'INR', creditLimit: toPaise(300000), billingCycleDay: 15, statementDate: 15, dueDateDay: 5, notes: 'Primary rewards card', archived: false },
-      { id: 'acc_fd', name: 'ICICI Fixed Deposit', type: 'fixed_deposit', institution: 'ICICI Bank', openingBalance: toPaise(250000), openingDate: ym(-6, 1), currency: 'INR', notes: '7.1% p.a. 2-year FD', archived: false },
+      {
+        id: 'acc_cc_regalia', name: 'HDFC Regalia Credit Card', type: 'credit_card', institution: 'HDFC Bank',
+        openingBalance: toPaise(18500), openingDate: ym(-3, 1), currency: 'INR',
+        creditLimit: toPaise(300000), cycleStartDay: 21, cycleEndDay: 20, dueDateDay: 10,
+        notes: 'Cycle 21st to 20th • Due 10th', archived: false
+      },
       { id: 'acc_paytm', name: 'UPI Lite / Wallet', type: 'wallet', institution: 'Paytm', openingBalance: toPaise(3500), openingDate: ym(-3, 1), currency: 'INR', notes: 'Small daily payments', archived: false },
     ],
     transactions: [
@@ -225,7 +293,7 @@ const createDemoWorkspace = () => {
       { id: 'inv_1', name: 'Nifty 50 Index Fund (Direct)', type: 'mutual_fund', purchaseDate: '2024-01-05', investedAmount: toPaise(320000), currentValue: toPaise(388500), units: 1620.4, realisedReturns: 0, notes: 'Core wealth creation SIP' },
       { id: 'inv_2', name: 'Parag Parikh Flexi Cap', type: 'mutual_fund', purchaseDate: '2024-03-10', investedAmount: toPaise(180000), currentValue: toPaise(214200), units: 2640.0, realisedReturns: 0, notes: 'Long term equity' },
       { id: 'inv_3', name: 'HDFC Bank Equity Shares', type: 'stock', purchaseDate: '2023-11-20', investedAmount: toPaise(95000), currentValue: toPaise(106800), units: 60, realisedReturns: toPaise(3200), notes: 'Dividends reinvested' },
-      { id: 'inv_4', name: 'Sovereign Gold Bond (SGB)', type: 'gold', purchaseDate: '2023-06-15', investedAmount: toPaise(60000), currentValue: toPaise(79500), units: 10, realisedReturns: 0, notes: '2.5% annual interest' },
+      { id: 'inv_4', name: 'ICICI Fixed Deposit', type: 'fixed_deposit', purchaseDate: ym(-6, 1), maturityDate: ym(18, 1), tenureMonths: 24, interestRate: 7.1, investedAmount: toPaise(250000), currentValue: toPaise(258875), units: 1, realisedReturns: 0, notes: '7.1% p.a. 24-month FD' },
     ],
     loans: [
       {
@@ -244,15 +312,31 @@ const createDemoWorkspace = () => {
       { id: 'bud_6', categoryId: 'cat_utilities', monthlyLimit: toPaise(5000), rollover: false },
     ],
     recurring: [
-      { id: 'rec_1', name: 'Nifty 50 Index Fund SIP', type: 'investment', amount: toPaise(20000), categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', frequency: 'monthly', nextDueDate: ym(0, 15), mode: 'confirm', active: true },
-      { id: 'rec_2', name: 'Car Loan EMI', type: 'loan_repayment', amount: toPaise(12400), categoryId: 'cat_loan_principal', sourceAccountId: 'acc_hdfc', frequency: 'monthly', nextDueDate: ym(0, 20), mode: 'confirm', active: true },
-      { id: 'rec_3', name: 'Airtel Broadband', type: 'expense', amount: toPaise(999), categoryId: 'cat_internet', sourceAccountId: 'acc_hdfc', frequency: 'monthly', nextDueDate: ym(1, 6), mode: 'confirm', active: true },
-      { id: 'rec_4', name: 'Term Life Insurance', type: 'expense', amount: toPaise(14500), categoryId: 'cat_insurance', sourceAccountId: 'acc_sbi', frequency: 'yearly', nextDueDate: ym(2, 10), mode: 'confirm', active: true },
+      {
+        id: 'rec_1', name: 'Nifty 50 Index Fund SIP', type: 'investment', amount: toPaise(20000),
+        categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', linkedInvestmentId: 'inv_1',
+        frequency: 'monthly', dayOfMonth: 15, nextDueDate: ym(0, 15), mode: 'confirm', active: true
+      },
+      {
+        id: 'rec_2', name: '1st-of-Month Flexi Cap SIP', type: 'investment', amount: toPaise(10000),
+        categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', linkedInvestmentId: 'inv_2',
+        frequency: 'monthly', dayOfMonth: 1, nextDueDate: ym(1, 1), mode: 'confirm', active: true
+      },
+      {
+        id: 'rec_3', name: 'Car Loan EMI', type: 'loan_repayment', amount: toPaise(12400),
+        categoryId: 'cat_loan_principal', sourceAccountId: 'acc_hdfc',
+        frequency: 'monthly', dayOfMonth: 20, nextDueDate: ym(0, 20), mode: 'confirm', active: true
+      },
+      {
+        id: 'rec_4', name: 'Airtel Broadband', type: 'expense', amount: toPaise(999),
+        categoryId: 'cat_internet', sourceAccountId: 'acc_hdfc',
+        frequency: 'monthly', dayOfMonth: 6, nextDueDate: ym(1, 6), mode: 'confirm', active: true
+      },
     ],
     goals: [
       { id: 'goal_1', name: 'Emergency Fund (6 Months)', targetAmount: toPaise(350000), currentSaved: toPaise(215000), targetDate: '2027-06-30', linkedAccountId: 'acc_sbi' },
       { id: 'goal_2', name: 'Europe Family Vacation', targetAmount: toPaise(250000), currentSaved: toPaise(95000), targetDate: '2027-12-15', linkedAccountId: '' },
-      { id: 'goal_3', name: 'Home Down Payment', targetAmount: toPaise(1500000), currentSaved: toPaise(480000), targetDate: '2029-04-01', linkedAccountId: 'acc_fd' },
+      { id: 'goal_3', name: 'Home Down Payment', targetAmount: toPaise(1500000), currentSaved: toPaise(480000), targetDate: '2029-04-01', linkedAccountId: '' },
     ],
     backups: [],
   };
@@ -308,10 +392,6 @@ function computeAccountBalances(accounts, transactions, upToDate = null) {
     }
   }
   return balances;
-}
-
-function getMonthKey(isoDate) {
-  return isoDate ? isoDate.slice(0, 7) : '';
 }
 
 function parseNaturalLanguage(input, accounts) {
@@ -421,6 +501,7 @@ const DRIVE_FILE_NAME = 'ledgerflow_data_v1.json';
 const DRIVE_FOLDER_NAME = 'LedgerFlow';
 const CLIENT_ID_STORAGE_KEY = 'ledgerflow_google_client_id_v1';
 const DEFAULT_GOOGLE_CLIENT_ID = '543093966761-8rpetducpbhc20019psd3vo465e9tnke.apps.googleusercontent.com';
+
 const googleDriveClient = {
   tokenClient: null,
   accessToken: '',
@@ -437,7 +518,8 @@ const googleDriveClient = {
         reject(new Error('Google Sign-In script did not load. Check your internet connection or ad-blocker.'));
         return;
       }
-      if (!clientId || !clientId.trim()) {
+      const effectiveClientId = (clientId || DEFAULT_GOOGLE_CLIENT_ID || '').trim();
+      if (!effectiveClientId) {
         reject(new Error('Please enter a valid Google OAuth Web Client ID first.'));
         return;
       }
@@ -448,7 +530,7 @@ const googleDriveClient = {
           : 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
 
       this.tokenClient = gis.initTokenClient({
-        client_id: clientId.trim(),
+        client_id: effectiveClientId,
         scope,
         callback: (resp) => {
           if (!resp || resp.error) {
@@ -614,6 +696,8 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [privacyHide, setPrivacyHide] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [authBusy, setAuthBusy] = useState(false);
 
   const [driveConfig, setDriveConfig] = useState(() => ({
     clientId:
@@ -624,11 +708,23 @@ export default function App() {
     userEmail: '',
     fileId: null,
     lastSyncedAt: null,
+    remoteLastModified: null,
   }));
 
   const theme = ACCENT_THEMES[data.preferences.accentColor] || ACCENT_THEMES.indigo;
   const isDark = data.preferences.theme === 'dark';
   const cur = data.preferences.currency || 'INR';
+
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   const notify = useCallback((message, type = 'success') => {
     setToast({ message, type, id: Date.now() });
@@ -642,20 +738,126 @@ export default function App() {
     return formatMoney(paise, cur, compact);
   }, [cur, privacyHide]);
 
+  const createBackupSnapshot = useCallback((label = 'Manual Backup') => {
+    setData((prev) => {
+      const snap = {
+        id: uid('bkp'),
+        label,
+        createdAt: new Date().toISOString(),
+        txCount: prev.transactions.length,
+        payload: JSON.stringify({ ...prev, backups: [] }),
+      };
+      return { ...prev, backups: [snap, ...(prev.backups || [])].slice(0, 10) };
+    });
+  }, []);
+
+  /* Sign in & load/create user's Google Drive workspace (used on front page & Settings) */
+  const connectGoogleDrive = useCallback(async (customPrefs = null) => {
+    setAuthBusy(true);
+    try {
+      if (!navigator.onLine) {
+        throw new Error('You are currently offline. Reconnect to the internet before signing in to Google Drive.');
+      }
+      const token = await googleDriveClient.requestAccessToken({
+        clientId: driveConfig.clientId || DEFAULT_GOOGLE_CLIENT_ID,
+        storageMode: driveConfig.storageMode,
+        prompt: 'consent',
+      });
+      const email = await googleDriveClient.fetchUserEmail(token);
+      const remote = await googleDriveClient.loadWorkspace(driveConfig.storageMode);
+
+      if (remote?.workspace && remote.workspace.schemaVersion) {
+        const mergedPrefs = customPrefs
+          ? { ...remote.workspace.preferences, ...customPrefs, onboardingComplete: true }
+          : { ...remote.workspace.preferences, onboardingComplete: true };
+        setData({
+          ...remote.workspace,
+          isDemoMode: false,
+          preferences: mergedPrefs,
+        });
+        setDriveConfig((p) => ({
+          ...p,
+          connected: true,
+          userEmail: email,
+          fileId: remote.fileId,
+          lastSyncedAt: remote.modifiedTime || new Date().toISOString(),
+          remoteLastModified: remote.workspace.lastModified || remote.modifiedTime || null,
+        }));
+        notify(`Signed in as ${email || 'Google Account'} • Loaded Drive data`);
+      } else {
+        const freshOrCurrent = customPrefs
+          ? createEmptyWorkspace({ ...customPrefs, onboardingComplete: true, autoSync: true })
+          : {
+              ...data,
+              isDemoMode: false,
+              preferences: { ...data.preferences, onboardingComplete: true, autoSync: true },
+            };
+        const saved = await googleDriveClient.saveWorkspace(freshOrCurrent, driveConfig.storageMode, null);
+        setData(freshOrCurrent);
+        setDriveConfig((p) => ({
+          ...p,
+          connected: true,
+          userEmail: email,
+          fileId: saved.fileId,
+          lastSyncedAt: saved.modifiedTime,
+          remoteLastModified: freshOrCurrent.lastModified,
+        }));
+        notify(`Signed in as ${email || 'Google Account'} • Drive workspace ready`);
+      }
+
+      if (driveConfig.clientId) {
+        window.localStorage?.setItem(CLIENT_ID_STORAGE_KEY, driveConfig.clientId.trim());
+      }
+    } catch (err) {
+      notify(err.message || 'Google sign-in failed.', 'error');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [data, driveConfig.clientId, driveConfig.storageMode, notify]);
+
+  /* Auto-sync to Google Drive when enabled, connected, and online */
+  const skipNextAutoSync = useRef(true);
+  useEffect(() => {
+    if (skipNextAutoSync.current) {
+      skipNextAutoSync.current = false;
+      return;
+    }
+    if (!driveConfig.connected || !data.preferences.autoSync || !isOnline || !googleDriveClient.hasValidToken()) {
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const payloadToSave = { ...data, isDemoMode: false };
+        const saved = await googleDriveClient.saveWorkspace(payloadToSave, driveConfig.storageMode, driveConfig.fileId || null);
+        setDriveConfig((p) => ({
+          ...p,
+          fileId: saved.fileId,
+          lastSyncedAt: saved.modifiedTime,
+          remoteLastModified: payloadToSave.lastModified,
+        }));
+      } catch (err) {
+        if (err.code === 'TOKEN_EXPIRED' || err.code === 'AUTH_ERROR') {
+          setDriveConfig((p) => ({ ...p, connected: false }));
+          notify('Google Drive session expired. Click Sync Now or reconnect in Settings.', 'error');
+        }
+      }
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [data, driveConfig.connected, driveConfig.storageMode, driveConfig.fileId, isOnline, notify]);
+
   const balances = useMemo(
     () => computeAccountBalances(data.accounts, data.transactions),
     [data.accounts, data.transactions]
   );
 
   const financials = useMemo(() => {
-    let cash = 0, bank = 0, wallets = 0, fixedDeposits = 0, ccOutstanding = 0;
+    let cash = 0, bank = 0, wallets = 0, ccOutstanding = 0;
     for (const acc of data.accounts) {
       if (acc.archived) continue;
       const b = balances[acc.id] || 0;
       if (acc.type === 'cash') cash += b;
       else if (acc.type === 'savings' || acc.type === 'current') bank += b;
       else if (acc.type === 'wallet') wallets += b;
-      else if (acc.type === 'fixed_deposit') fixedDeposits += b;
       else if (acc.type === 'credit_card') ccOutstanding += Math.max(0, b);
     }
 
@@ -664,7 +866,7 @@ export default function App() {
     const totalLoans = data.loans.reduce((s, l) => s + (l.outstanding || 0), 0);
 
     const availableMoney = cash + bank + wallets;
-    const totalAssets = availableMoney + fixedDeposits + totalInvestments;
+    const totalAssets = availableMoney + totalInvestments;
     const totalLiabilities = ccOutstanding + totalLoans;
     const netWorth = totalAssets - totalLiabilities;
 
@@ -683,7 +885,7 @@ export default function App() {
     const savingsRate = mIncome > 0 ? Math.round((mSavings / mIncome) * 100) : 0;
 
     return {
-      cash, bank, wallets, fixedDeposits, ccOutstanding, totalInvestments,
+      cash, bank, wallets, ccOutstanding, totalInvestments,
       totalInvestedCost, totalLoans, availableMoney, totalAssets,
       totalLiabilities, netWorth, mIncome, mExpense, mInvestment,
       mSavings, mNetCashFlow, savingsRate, currentMonth
@@ -718,17 +920,10 @@ export default function App() {
     });
   }, [notify]);
 
-  const createBackupSnapshot = useCallback((label = 'Manual Backup') => {
-    const snap = {
-      id: uid('bkp'),
-      label,
-      createdAt: new Date().toISOString(),
-      txCount: data.transactions.length,
-      payload: JSON.stringify({ ...data, backups: [] }),
-    };
-    setData((prev) => ({ ...prev, backups: [snap, ...(prev.backups || [])].slice(0, 10) }));
-    notify(`Backup snapshot "${label}" created`);
-  }, [data, notify]);
+  const dueRecurringCount = useMemo(
+    () => data.recurring.filter((r) => r.active && r.nextDueDate <= todayISO()).length,
+    [data.recurring]
+  );
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -748,15 +943,14 @@ export default function App() {
   if (!data.preferences.onboardingComplete) {
     return (
       <div className={isDark ? 'dark' : ''}>
-        <OnboardingWizard
+        <FrontPageOnboarding
           theme={theme}
-          onComplete={(prefs) => {
-            setData((prev) => ({
-              ...prev,
-              isDemoMode: false,
-              preferences: { ...prev.preferences, ...prefs, onboardingComplete: true }
-            }));
-            notify('Welcome to LedgerFlow!');
+          isOnline={isOnline}
+          authBusy={authBusy}
+          onGoogleSignIn={(prefs) => connectGoogleDrive(prefs)}
+          onStartFresh={(prefs) => {
+            setData(createEmptyWorkspace({ ...prefs, onboardingComplete: true, autoSync: true }));
+            notify('Fresh workspace started');
           }}
           onLoadDemo={() => {
             setData(createDemoWorkspace());
@@ -770,6 +964,7 @@ export default function App() {
   return (
     <div className={`${isDark ? 'dark' : ''} min-h-screen w-full`}>
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex transition-colors duration-200">
+        {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen">
           <div className="p-5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
@@ -799,8 +994,10 @@ export default function App() {
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
-                  {item.id === 'recurring' && data.recurring.some((r) => r.active && r.nextDueDate <= todayISO()) && (
-                    <span className="ml-auto w-2 h-2 rounded-full bg-amber-500" />
+                  {item.id === 'recurring' && dueRecurringCount > 0 && (
+                    <span className="ml-auto px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-bold">
+                      {dueRecurringCount}
+                    </span>
                   )}
                 </button>
               );
@@ -809,13 +1006,15 @@ export default function App() {
 
           <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
             <div className={`px-3 py-2 rounded-xl text-xs flex items-center gap-2 ${
-              driveConfig.connected
+              !isOnline
+                ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                : driveConfig.connected
                 ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
                 : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
             }`}>
-              {driveConfig.connected ? <Cloud className="w-3.5 h-3.5 shrink-0" /> : <CloudOff className="w-3.5 h-3.5 shrink-0" />}
+              {!isOnline ? <WifiOff className="w-3.5 h-3.5 shrink-0" /> : driveConfig.connected ? <Cloud className="w-3.5 h-3.5 shrink-0" /> : <CloudOff className="w-3.5 h-3.5 shrink-0" />}
               <span className="truncate font-medium">
-                {driveConfig.connected ? (driveConfig.userEmail || 'Drive Connected') : (data.isDemoMode ? 'Demo / Sandbox Mode' : 'Local Sandbox Mode')}
+                {!isOnline ? 'Offline — Not Syncing' : driveConfig.connected ? (driveConfig.userEmail || 'Drive Connected') : (data.isDemoMode ? 'Demo / Sandbox Mode' : 'Local Sandbox Mode')}
               </span>
             </div>
             <div className="flex items-center justify-between px-2 pt-1">
@@ -844,6 +1043,7 @@ export default function App() {
           </div>
         </aside>
 
+        {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
@@ -881,7 +1081,15 @@ export default function App() {
           </div>
         )}
 
+        {/* Main Content */}
         <div className="flex-1 flex flex-col min-w-0">
+          {!isOnline && (
+            <div className="bg-rose-600 text-white px-4 py-2 text-xs font-medium flex items-center justify-center gap-2">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>You are currently offline — changes won&apos;t get saved to Google Drive until your connection returns.</span>
+            </div>
+          )}
+
           <header className="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -896,15 +1104,26 @@ export default function App() {
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
                   {driveConfig.connected
-                    ? `Google Drive Synced (${driveConfig.userEmail || 'Connected'})`
+                    ? `Google Drive (${driveConfig.userEmail}) • Auto-Sync ${data.preferences.autoSync ? 'ON' : 'OFF'}`
                     : data.isDemoMode
-                    ? 'Demo Workspace (Sample Indian Data) • Go to Settings to clear or connect Google Drive'
+                    ? 'Demo Workspace (Sample Indian Data) • Sign in with Google or open Settings'
                     : `FY ${data.preferences.financialYear === 'apr-mar' ? 'April–March' : 'Jan–Dec'} • ${cur}`}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              {!driveConfig.connected && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => connectGoogleDrive()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{authBusy ? 'Signing in...' : 'Sign in with Google'}</span>
+                </button>
+              )}
               <button
                 onClick={() => setPrivacyHide(!privacyHide)}
                 className="sm:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
@@ -931,32 +1150,34 @@ export default function App() {
                 case 'accounts':
                   return <AccountsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'cards':
-                  return <CreditCardsView data={data} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
+                  return <CreditCardsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'investments':
-                  return <InvestmentsView data={data} setData={setData} fmt={fmt} theme={theme} cur={cur} notify={notify} />;
+                  return <InvestmentsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} cur={cur} onSaveTx={saveTransaction} notify={notify} />;
                 case 'budgets':
                   return <BudgetsView data={data} setData={setData} financials={financials} fmt={fmt} theme={theme} notify={notify} />;
                 case 'recurring':
                   return <RecurringView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'loans':
-                  return <LoansView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />;
+                  return <LoansView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'reports':
                   return <ReportsView data={data} financials={financials} fmt={fmt} />;
                 case 'networth':
                   return <NetWorthView financials={financials} fmt={fmt} />;
                 case 'goals':
-                  return <GoalsView data={data} fmt={fmt} theme={theme} />;
+                  return <GoalsView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />;
                 case 'settings':
                   return (
                     <SettingsView
                       data={data} setData={setData} theme={theme} notify={notify}
+                      isOnline={isOnline} authBusy={authBusy}
                       driveConfig={driveConfig} setDriveConfig={setDriveConfig}
+                      onConnectDrive={() => connectGoogleDrive()}
                       onCreateBackup={createBackupSnapshot}
                       onLoadDemo={() => { setData(createDemoWorkspace()); notify('Demo workspace restored'); }}
                       onStartFresh={() => {
                         setConfirmDialog({
-                          title: 'Clear Demo Data & Start Fresh?',
-                          message: 'This will remove all current accounts and transactions and launch the guided onboarding wizard.',
+                          title: 'Clear Current Data & Start Fresh?',
+                          message: 'This will open the front-page onboarding screen so you can sign in with Google or start a blank workspace.',
                           confirmLabel: 'Start Fresh',
                           onConfirm: () => {
                             setData(createEmptyWorkspace({ onboardingComplete: false }));
@@ -973,6 +1194,7 @@ export default function App() {
           </main>
         </div>
 
+        {/* Mobile Bottom Bar */}
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around">
           {[
             { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
@@ -1009,6 +1231,7 @@ export default function App() {
           })}
         </nav>
 
+        {/* Desktop Floating Quick Add */}
         <button
           onClick={() => { setEditingTx(null); setShowQuickAdd(true); }}
           className={`hidden lg:flex fixed bottom-6 right-6 z-40 items-center gap-2 px-5 py-3.5 rounded-2xl shadow-xl font-semibold text-sm transition-transform hover:scale-105 active:scale-95 ${theme.primary}`}
@@ -1171,8 +1394,13 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
     ];
   }, [financials.netWorth]);
 
+  const dueNowItems = useMemo(
+    () => data.recurring.filter((r) => r.active && r.nextDueDate <= todayISO()).sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+    [data.recurring]
+  );
+
   const upcomingItems = useMemo(
-    () => data.recurring.filter((r) => r.active).sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)).slice(0, 4),
+    () => data.recurring.filter((r) => r.active && r.nextDueDate > todayISO()).sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)).slice(0, 4),
     [data.recurring]
   );
 
@@ -1182,7 +1410,7 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
         <StatCard label="Net Worth" value={fmt(financials.netWorth)} sub="Assets minus Liabilities" icon={Wallet} tone={financials.netWorth >= 0 ? 'default' : 'negative'} />
         <StatCard label="Available Money" value={fmt(financials.availableMoney)} sub={`Cash ${fmt(financials.cash, true)} • Bank ${fmt(financials.bank, true)}`} icon={Landmark} />
         <StatCard label="Credit Card Due" value={fmt(financials.ccOutstanding)} sub="Current liability" icon={CreditCard} tone={financials.ccOutstanding > 0 ? 'negative' : 'positive'} />
-        <StatCard label="Investments" value={fmt(financials.totalInvestments)} sub={`Cost: ${fmt(financials.totalInvestedCost, true)}`} icon={TrendingUp} tone="positive" />
+        <StatCard label="Investments & FDs" value={fmt(financials.totalInvestments)} sub={`Cost: ${fmt(financials.totalInvestedCost, true)}`} icon={TrendingUp} tone="positive" />
       </div>
 
       <Card className="p-4 sm:p-5">
@@ -1305,16 +1533,16 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
           <div className="space-y-3">
             {data.budgets.slice(0, 4).map((b) => {
               const cat = data.categories.find((c) => c.id === b.categoryId);
-              const spent = data.transactions
+              const spent = Math.max(0, data.transactions
                 .filter((t) => getMonthKey(t.date) === financials.currentMonth && t.categoryId === b.categoryId && (t.type === 'expense' || t.type === 'refund'))
-                .reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0);
-              const pct = b.monthlyLimit > 0 ? Math.min(100, Math.round((Math.max(0, spent) / b.monthlyLimit) * 100)) : 0;
+                .reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0));
+              const pct = b.monthlyLimit > 0 ? Math.min(100, Math.round((spent / b.monthlyLimit) * 100)) : 0;
               return (
                 <div key={b.id} className="space-y-1">
                   <div className="flex justify-between text-xs">
                     <span className="font-medium truncate">{cat?.name || 'Budget'}</span>
                     <span className={pct >= 90 ? 'text-rose-600 font-semibold' : 'text-slate-500'}>
-                      {fmt(Math.max(0, spent), true)} / {fmt(b.monthlyLimit, true)} ({pct}%)
+                      {fmt(spent, true)} / {fmt(b.monthlyLimit, true)} ({pct}%)
                     </span>
                   </div>
                   <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
@@ -1331,17 +1559,19 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
 
         <Card className="p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="font-bold text-sm sm:text-base">Upcoming Bills & SIPs</h3>
+            <h3 className="font-bold text-sm sm:text-base">
+              {dueNowItems.length > 0 ? `Due for Approval (${dueNowItems.length})` : 'Upcoming Schedule'}
+            </h3>
             <button onClick={() => onNavigate('recurring')} className={`text-xs font-semibold ${theme.text}`}>Review →</button>
           </div>
           <div className="space-y-2.5">
-            {upcomingItems.length === 0 ? (
-              <p className="text-xs text-slate-400">No upcoming recurring items.</p>
-            ) : upcomingItems.map((r) => (
+            {(dueNowItems.length > 0 ? dueNowItems : upcomingItems).slice(0, 4).map((r) => (
               <div key={r.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate">{r.name}</div>
-                  <div className="text-[11px] text-slate-500">Due {formatDate(r.nextDueDate, data.preferences.dateFormat)}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {r.nextDueDate <= todayISO() ? 'Due now' : `Next due ${formatDate(r.nextDueDate, data.preferences.dateFormat)}`}
+                  </div>
                 </div>
                 <div className="text-xs font-bold shrink-0 ml-2">{fmt(r.amount)}</div>
               </div>
@@ -1418,7 +1648,7 @@ function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplica
             <input
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search merchant, description, category..."
+              placeholder="Search merchant, description, category, tag..."
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -1433,6 +1663,7 @@ function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplica
             <option value="transfer">Transfer</option>
             <option value="investment">Investment / SIP</option>
             <option value="cc_payment">CC Bill Payment</option>
+            <option value="loan_repayment">Loan Repayment</option>
             <option value="refund">Refund</option>
           </select>
           <select
@@ -1490,7 +1721,7 @@ function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplica
                 const src = data.accounts.find((a) => a.id === tx.sourceAccountId);
                 const dst = data.accounts.find((a) => a.id === tx.destAccountId);
                 const isPositive = tx.type === 'income' || tx.type === 'refund' || tx.type === 'interest' || tx.type === 'dividend';
-                const isNeutral = tx.type === 'transfer' || tx.type === 'cc_payment' || tx.type === 'investment';
+                const isNeutral = tx.type === 'transfer' || tx.type === 'cc_payment' || tx.type === 'investment' || tx.type === 'loan_repayment';
                 return (
                   <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 whitespace-nowrap text-xs text-slate-500">{formatDate(tx.date, data.preferences.dateFormat)}</td>
@@ -1771,7 +2002,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
 }
 
 /* ============================================================================
-8. ACCOUNTS, CREDIT CARDS, INVESTMENTS, BUDGETS, RECURRING & LOANS
+8. ACCOUNTS & RECONCILIATION (FIXED DEPOSITS MANAGED IN INVESTMENTS TAB)
    ============================================================================ */
 
 function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify }) {
@@ -1781,11 +2012,14 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
   const [reason, setReason] = useState('Bank statement reconciliation');
   const [newAcc, setNewAcc] = useState({ name: '', type: 'savings', institution: '', openingBalance: '', notes: '' });
 
+  const visibleAccounts = data.accounts.filter((a) => !a.archived && a.type !== 'fixed_deposit');
+
   const handleAddAccount = (e) => {
     e.preventDefault();
     if (!newAcc.name) return;
     setData((prev) => ({
       ...prev,
+      lastModified: new Date().toISOString(),
       accounts: [...prev.accounts, {
         id: uid('acc'), name: newAcc.name, type: newAcc.type, institution: newAcc.institution,
         openingBalance: toPaise(newAcc.openingBalance), openingDate: todayISO(),
@@ -1828,8 +2062,10 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <p className="text-sm text-slate-500">All balances are strictly calculated from Opening Balance + Ledger Entries.</p>
+      <div className="flex flex-wrap justify-between items-center gap-2">
+        <p className="text-sm text-slate-500">
+          Balances derive strictly from Opening Balance + Ledger. Fixed Deposits are tracked under <strong>Investments</strong> so they aren&apos;t duplicated here.
+        </p>
         <button onClick={() => setShowAdd(!showAdd)} className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>
           <Plus className="w-4 h-4" /> Add Account
         </button>
@@ -1848,9 +2084,7 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
                 <option value="savings">Savings</option>
                 <option value="current">Current</option>
                 <option value="cash">Cash in Hand</option>
-                <option value="credit_card">Credit Card</option>
                 <option value="wallet">Digital Wallet</option>
-                <option value="fixed_deposit">Fixed Deposit</option>
               </select>
             </div>
             <div>
@@ -1867,7 +2101,7 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {data.accounts.filter((a) => !a.archived).map((acc) => {
+        {visibleAccounts.map((acc) => {
           const bal = balances[acc.id] || 0;
           const isCC = acc.type === 'credit_card';
           return (
@@ -1924,12 +2158,60 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
   );
 }
 
-function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
+/* ============================================================================
+9. CREDIT CARDS (BILLING CYCLE, DUE DATE, LIMIT & EXISTING CREDIT USED)
+   ============================================================================ */
+
+function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, notify }) {
   const cards = data.accounts.filter((a) => a.type === 'credit_card' && !a.archived);
   const bankAccounts = data.accounts.filter((a) => (a.type === 'savings' || a.type === 'current') && !a.archived);
+  const [showAddCard, setShowAddCard] = useState(false);
+  const [cardForm, setCardForm] = useState({
+    name: '',
+    institution: '',
+    creditLimitStr: '',
+    usedCreditStr: '',
+    cycleStartDay: 21,
+    cycleEndDay: 20,
+    dueDateDay: 10,
+    notes: '',
+  });
+
   const [payCard, setPayCard] = useState(null);
   const [payAmount, setPayAmount] = useState('');
   const [fromBankId, setFromBankId] = useState(bankAccounts[0]?.id || '');
+
+  const handleAddCard = (e) => {
+    e.preventDefault();
+    if (!cardForm.name.trim()) return;
+    const usedPaise = toPaise(cardForm.usedCreditStr);
+    const limitPaise = toPaise(cardForm.creditLimitStr);
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      accounts: [
+        ...prev.accounts,
+        {
+          id: uid('acc_cc'),
+          name: cardForm.name.trim(),
+          type: 'credit_card',
+          institution: cardForm.institution.trim() || 'Card Issuer',
+          openingBalance: usedPaise,
+          openingDate: todayISO(),
+          currency: prev.preferences.currency,
+          creditLimit: limitPaise,
+          cycleStartDay: Number(cardForm.cycleStartDay) || 21,
+          cycleEndDay: Number(cardForm.cycleEndDay) || 20,
+          dueDateDay: Number(cardForm.dueDateDay) || 10,
+          notes: cardForm.notes.trim(),
+          archived: false,
+        },
+      ],
+    }));
+    setCardForm({ name: '', institution: '', creditLimitStr: '', usedCreditStr: '', cycleStartDay: 21, cycleEndDay: 20, dueDateDay: 10, notes: '' });
+    setShowAddCard(false);
+    notify('Credit card added with billing cycle & used credit');
+  };
 
   const handlePayBill = (e) => {
     e.preventDefault();
@@ -1953,18 +2235,68 @@ function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
 
   return (
     <div className="space-y-4">
-      <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
-        <Info className="w-4 h-4 shrink-0" />
-        <span><strong>Accounting Rule:</strong> Card purchases record expenses and raise liability. Paying the bill creates a settlement transfer—never double-counted as an expense.</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2 flex-1">
+          <Info className="w-4 h-4 shrink-0" />
+          <span><strong>Accounting Rule:</strong> Card purchases record expenses and raise liability. Paying the bill creates a settlement transfer—never double-counted as an expense.</span>
+        </div>
+        <button
+          onClick={() => setShowAddCard((s) => !s)}
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shrink-0 ${theme.primary}`}
+        >
+          <Plus className="w-4 h-4" /> {showAddCard ? 'Close Form' : 'Add Credit Card'}
+        </button>
       </div>
+
+      {showAddCard && (
+        <Card className="p-5">
+          <form onSubmit={handleAddCard} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="text-xs font-medium text-slate-500">Card Name *</label>
+              <input required value={cardForm.name} onChange={(e) => setCardForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. ICICI Amazon Pay CC" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Issuing Bank</label>
+              <input value={cardForm.institution} onChange={(e) => setCardForm((p) => ({ ...p, institution: e.target.value }))} placeholder="e.g. ICICI Bank" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Credit Limit *</label>
+              <input type="number" step="0.01" required value={cardForm.creditLimitStr} onChange={(e) => setCardForm((p) => ({ ...p, creditLimitStr: e.target.value }))} placeholder="200000" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Credit Already Used (Opening Due)</label>
+              <input type="number" step="0.01" value={cardForm.usedCreditStr} onChange={(e) => setCardForm((p) => ({ ...p, usedCreditStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Billing Cycle Start Day (1–31)</label>
+              <input type="number" min="1" max="31" required value={cardForm.cycleStartDay} onChange={(e) => setCardForm((p) => ({ ...p, cycleStartDay: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Billing Cycle End Day (Next Month)</label>
+              <input type="number" min="1" max="31" required value={cardForm.cycleEndDay} onChange={(e) => setCardForm((p) => ({ ...p, cycleEndDay: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Bill Due Date (Day of Month)</label>
+              <input type="number" min="1" max="31" required value={cardForm.dueDateDay} onChange={(e) => setCardForm((p) => ({ ...p, dueDateDay: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
+              Save Credit Card
+            </button>
+          </form>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {cards.length === 0 ? (
-          <Card className="p-8 text-center text-slate-400 col-span-full">No credit cards added yet. Add one in the Accounts tab.</Card>
+          <Card className="p-8 text-center text-slate-400 col-span-full">No credit cards added yet. Click &quot;Add Credit Card&quot; above.</Card>
         ) : cards.map((card) => {
           const due = Math.max(0, balances[card.id] || 0);
           const limit = card.creditLimit || toPaise(200000);
           const avail = Math.max(0, limit - due);
           const util = limit > 0 ? Math.min(100, Math.round((due / limit) * 100)) : 0;
+          const cStart = card.cycleStartDay || 21;
+          const cEnd = card.cycleEndDay || 20;
+          const cDue = card.dueDateDay || 10;
           return (
             <Card key={card.id} className="p-6 space-y-4">
               <div className="flex items-start justify-between">
@@ -1993,8 +2325,8 @@ function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
                   <div className={`h-full rounded-full ${util > 70 ? 'bg-rose-500' : util > 30 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${util}%` }} />
                 </div>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500">
-                <span>Statement Day: {card.statementDate || 15} • Due Day: {card.dueDateDay || 5}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500">
+                <span>Cycle: {cStart}th → {cEnd}th • Due: {cDue}th</span>
                 <button
                   onClick={() => { setPayCard(card); setPayAmount(fromPaise(due).toString()); }}
                   className={`px-3.5 py-2 rounded-xl font-semibold text-xs ${theme.primary}`}
@@ -2034,7 +2366,11 @@ function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
   );
 }
 
-function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
+/* ============================================================================
+10. INVESTMENTS & FIXED DEPOSITS (UNIFIED + LINKABLE TO SIPs)
+   ============================================================================ */
+
+function InvestmentsView({ data, setData, balances, fmt, theme, cur, onSaveTx, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
     name: '',
@@ -2043,8 +2379,17 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
     investedStr: '',
     currentStr: '',
     unitsStr: '',
+    interestRateStr: '',
+    tenureMonthsStr: '12',
+    maturityDate: addMonthsToISO(todayISO(), 12),
+    sourceAccountId: '',
+    createLinkedSip: false,
+    sipAmountStr: '',
+    sipDayOfMonth: 1,
     notes: '',
   });
+
+  const fundingAccounts = data.accounts.filter((a) => !a.archived && a.type !== 'credit_card');
 
   const invested = data.investments.reduce((s, i) => s + (i.investedAmount || 0), 0);
   const current = data.investments.reduce((s, i) => s + (i.currentValue || 0), 0);
@@ -2055,7 +2400,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
     const map = {};
     data.investments.forEach((i) => { map[i.type] = (map[i.type] || 0) + (i.currentValue || 0); });
     return Object.entries(map).map(([k, v], idx) => ({
-      name: k.replace('_', ' ').toUpperCase(),
+      name: k === 'fixed_deposit' ? 'FIXED DEPOSIT' : k.replace('_', ' ').toUpperCase(),
       value: fromPaise(v),
       color: CHART_COLORS[idx % CHART_COLORS.length]
     }));
@@ -2066,27 +2411,92 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
     if (!form.name.trim()) return;
     const invPaise = toPaise(form.investedStr);
     const curPaise = form.currentStr.trim() !== '' ? toPaise(form.currentStr) : invPaise;
+    const invId = uid('inv');
+    const isFD = form.type === 'fixed_deposit';
+    const startISO = form.purchaseDate || todayISO();
+    const tenureMonths = Number(form.tenureMonthsStr) || 12;
+    const computedMaturity = form.maturityDate || addMonthsToISO(startISO, tenureMonths);
+
+    const newInv = {
+      id: invId,
+      name: form.name.trim(),
+      type: form.type,
+      purchaseDate: startISO,
+      maturityDate: isFD ? computedMaturity : '',
+      tenureMonths: isFD ? tenureMonths : null,
+      interestRate: isFD ? (parseFloat(form.interestRateStr) || 0) : null,
+      sourceAccountId: form.sourceAccountId || '',
+      investedAmount: invPaise,
+      currentValue: curPaise,
+      units: parseFloat(form.unitsStr) || 0,
+      realisedReturns: 0,
+      notes: form.notes.trim(),
+    };
+
+    const newTransactions = [];
+    if (form.sourceAccountId && invPaise > 0) {
+      newTransactions.push({
+        id: uid('tx'),
+        date: startISO,
+        type: 'investment',
+        amount: invPaise,
+        categoryId: 'cat_investment',
+        sourceAccountId: form.sourceAccountId,
+        destAccountId: '',
+        paymentMethod: 'NEFT/IMPS',
+        merchant: newInv.name,
+        description: isFD ? `Fixed Deposit: ${newInv.name}` : `Investment: ${newInv.name}`,
+        tags: isFD ? ['FD'] : ['Investment'],
+        notes: '',
+      });
+    }
+
+    const newRecurring = [];
+    if (!isFD && form.createLinkedSip) {
+      const sipPaise = toPaise(form.sipAmountStr) || invPaise;
+      const dom = Math.max(1, Math.min(31, Number(form.sipDayOfMonth) || 1));
+      newRecurring.push({
+        id: uid('rec'),
+        name: `${newInv.name} SIP`,
+        type: 'investment',
+        amount: sipPaise,
+        categoryId: 'cat_investment',
+        sourceAccountId: form.sourceAccountId || fundingAccounts[0]?.id || '',
+        linkedInvestmentId: invId,
+        frequency: 'monthly',
+        dayOfMonth: dom,
+        nextDueDate: initialDueDateForSchedule('monthly', todayISO(), dom),
+        mode: 'confirm',
+        active: true,
+      });
+    }
+
     setData((prev) => ({
       ...prev,
       lastModified: new Date().toISOString(),
-      investments: [
-        {
-          id: uid('inv'),
-          name: form.name.trim(),
-          type: form.type,
-          purchaseDate: form.purchaseDate || todayISO(),
-          investedAmount: invPaise,
-          currentValue: curPaise,
-          units: parseFloat(form.unitsStr) || 0,
-          realisedReturns: 0,
-          notes: form.notes.trim(),
-        },
-        ...prev.investments,
-      ],
+      investments: [newInv, ...prev.investments],
+      transactions: [...newTransactions, ...prev.transactions],
+      recurring: [...newRecurring, ...prev.recurring],
     }));
-    setForm({ name: '', type: 'mutual_fund', purchaseDate: todayISO(), investedStr: '', currentStr: '', unitsStr: '', notes: '' });
+
+    setForm({
+      name: '',
+      type: 'mutual_fund',
+      purchaseDate: todayISO(),
+      investedStr: '',
+      currentStr: '',
+      unitsStr: '',
+      interestRateStr: '',
+      tenureMonthsStr: '12',
+      maturityDate: addMonthsToISO(todayISO(), 12),
+      sourceAccountId: '',
+      createLinkedSip: false,
+      sipAmountStr: '',
+      sipDayOfMonth: 1,
+      notes: '',
+    });
     setShowAdd(false);
-    notify('Investment added to portfolio');
+    notify(isFD ? 'Fixed Deposit added to Investments' : 'Investment added');
   };
 
   const handleDeleteInvestment = (id) => {
@@ -2094,6 +2504,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
       ...prev,
       lastModified: new Date().toISOString(),
       investments: prev.investments.filter((i) => i.id !== id),
+      recurring: prev.recurring.map((r) => r.linkedInvestmentId === id ? { ...r, linkedInvestmentId: '' } : r),
     }));
     notify('Investment removed', 'info');
   };
@@ -2101,12 +2512,14 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs sm:text-sm text-slate-500">Track holdings and current valuations separately from consumption expenses.</p>
+        <p className="text-xs sm:text-sm text-slate-500">
+          Mutual funds, stocks, SIPs, and Fixed Deposits in one place. Selecting a source account deducts from that account without counting as consumption expense.
+        </p>
         <button
           onClick={() => setShowAdd((s) => !s)}
           className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold ${theme.primary}`}
         >
-          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add Investment'}
+          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add Investment / FD'}
         </button>
       </div>
 
@@ -2114,57 +2527,145 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
         <Card className="p-5">
           <form onSubmit={handleAddInvestment} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
             <div>
-              <label className="text-xs font-medium text-slate-500">Investment Name *</label>
-              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Mirae Asset Large Cap" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <label className="text-xs font-medium text-slate-500">Name *</label>
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Parag Parikh Flexi Cap or SBI FD" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Asset Type</label>
-              <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+              <select
+                value={form.type}
+                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
                 <option value="mutual_fund">Mutual Fund</option>
+                <option value="fixed_deposit">Fixed Deposit (FD)</option>
                 <option value="stock">Stock / Equity</option>
                 <option value="etf">ETF</option>
-                <option value="fixed_deposit">Fixed Deposit</option>
                 <option value="bond">Bond / SGB</option>
                 <option value="gold">Gold</option>
                 <option value="other">Other</option>
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-500">Purchase Date</label>
-              <input type="date" value={form.purchaseDate} onChange={(e) => setForm((p) => ({ ...p, purchaseDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <label className="text-xs font-medium text-slate-500">{form.type === 'fixed_deposit' ? 'FD Start Date' : 'Purchase Date'}</label>
+              <input
+                type="date"
+                value={form.purchaseDate}
+                onChange={(e) => {
+                  const nextStart = e.target.value;
+                  setForm((p) => ({
+                    ...p,
+                    purchaseDate: nextStart,
+                    maturityDate: p.type === 'fixed_deposit' ? addMonthsToISO(nextStart, Number(p.tenureMonthsStr) || 12) : p.maturityDate,
+                  }));
+                }}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
             </div>
+
             <div>
-              <label className="text-xs font-medium text-slate-500">Invested Amount *</label>
+              <label className="text-xs font-medium text-slate-500">{form.type === 'fixed_deposit' ? 'Deposit Principal *' : 'Invested Amount *'}</label>
               <input type="number" step="0.01" required value={form.investedStr} onChange={(e) => setForm((p) => ({ ...p, investedStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
+
             <div>
               <label className="text-xs font-medium text-slate-500">Current Value (defaults to invested)</label>
               <input type="number" step="0.01" value={form.currentStr} onChange={(e) => setForm((p) => ({ ...p, currentStr: e.target.value }))} placeholder="Optional" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
+
             <div>
-              <label className="text-xs font-medium text-slate-500">Units / Qty</label>
-              <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="0" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <label className="text-xs font-medium text-slate-500">Source Account (optional deduction)</label>
+              <select
+                value={form.sourceAccountId}
+                onChange={(e) => setForm((p) => ({ ...p, sourceAccountId: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="">Existing holding (do not deduct account)</option>
+                {fundingAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} ({fmt(balances[a.id] || 0, true)})</option>
+                ))}
+              </select>
             </div>
+
+            {form.type === 'fixed_deposit' ? (
+              <>
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Interest Rate (% p.a.)</label>
+                  <input type="number" step="0.01" value={form.interestRateStr} onChange={(e) => setForm((p) => ({ ...p, interestRateStr: e.target.value }))} placeholder="7.25" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Tenure (Months)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={form.tenureMonthsStr}
+                    onChange={(e) => {
+                      const m = e.target.value;
+                      setForm((p) => ({
+                        ...p,
+                        tenureMonthsStr: m,
+                        maturityDate: addMonthsToISO(p.purchaseDate, Number(m) || 12),
+                      }));
+                    }}
+                    className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Maturity Date</label>
+                  <input type="date" value={form.maturityDate} onChange={(e) => setForm((p) => ({ ...p, maturityDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Units / Qty</label>
+                  <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="0" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+                </div>
+                <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.createLinkedSip}
+                      onChange={(e) => setForm((p) => ({ ...p, createLinkedSip: e.target.checked }))}
+                    />
+                    <span>Link a recurring monthly SIP to this investment</span>
+                  </label>
+                  {form.createLinkedSip && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <label className="text-[11px] text-slate-500">Monthly SIP Amount</label>
+                        <input type="number" step="0.01" value={form.sipAmountStr} onChange={(e) => setForm((p) => ({ ...p, sipAmountStr: e.target.value }))} placeholder={form.investedStr || '5000'} className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-500">SIP Day of Month (1–31)</label>
+                        <input type="number" min="1" max="31" value={form.sipDayOfMonth} onChange={(e) => setForm((p) => ({ ...p, sipDayOfMonth: e.target.value }))} className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
             <div className="sm:col-span-2">
               <label className="text-xs font-medium text-slate-500">Notes</label>
-              <input value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Folio number, broker, or goal note" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <input value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Folio, FD receipt #, or notes" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
-              Save Investment
+              Save
             </button>
           </form>
         </Card>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <StatCard label="Total Invested" value={fmt(invested)} icon={PiggyBank} />
+        <StatCard label="Total Invested / Principal" value={fmt(invested)} icon={PiggyBank} />
         <StatCard label="Current Value" value={fmt(current)} icon={TrendingUp} tone="positive" />
         <StatCard label="Unrealised Returns" value={`${returns >= 0 ? '+' : ''}${fmt(returns)}`} sub={`${retPct}% absolute return`} tone={returns >= 0 ? 'positive' : 'negative'} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="lg:col-span-2 overflow-hidden">
-          <div className="p-4 border-b border-slate-100 dark:border-slate-800 font-bold text-sm">Holdings</div>
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 font-bold text-sm">Holdings & Fixed Deposits</div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs uppercase text-slate-500">
@@ -2178,15 +2679,21 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.investments.length === 0 ? (
-                  <tr><td colSpan={5} className="py-10 text-center text-slate-400">No investments yet. Click "Add Investment" above.</td></tr>
+                  <tr><td colSpan={5} className="py-10 text-center text-slate-400">No investments or FDs yet. Click &quot;Add Investment / FD&quot; above.</td></tr>
                 ) : data.investments.map((inv) => {
                   const gain = (inv.currentValue || 0) - (inv.investedAmount || 0);
                   const pct = inv.investedAmount > 0 ? ((gain / inv.investedAmount) * 100).toFixed(1) : '0.0';
+                  const linkedSips = data.recurring.filter((r) => r.active && r.linkedInvestmentId === inv.id);
                   return (
                     <tr key={inv.id}>
                       <td className="py-3 px-4">
                         <div className="font-semibold">{inv.name}</div>
-                        <div className="text-xs text-slate-400 capitalize">{inv.type.replace('_', ' ')} • {inv.units || 0} units</div>
+                        <div className="text-xs text-slate-400">
+                          {inv.type === 'fixed_deposit'
+                            ? `FD • ${inv.interestRate || 0}% p.a. • Matures ${formatDate(inv.maturityDate, data.preferences.dateFormat)}`
+                            : `${inv.type.replace('_', ' ')} • ${inv.units || 0} units`}
+                          {linkedSips.length > 0 && ` • Linked SIP (${linkedSips.length})`}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-right">{fmt(inv.investedAmount)}</td>
                       <td className="py-3 px-4 text-right font-bold">{fmt(inv.currentValue)}</td>
@@ -2194,7 +2701,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
                         {gain >= 0 ? '+' : ''}{pct}%
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button onClick={() => handleDeleteInvestment(inv.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500" title="Delete Investment">
+                        <button onClick={() => handleDeleteInvestment(inv.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500" title="Delete">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
@@ -2228,23 +2735,32 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
   );
 }
 
+/* ============================================================================
+11. BUDGETS (WITH OPTIONAL ROLLOVER CARRYOVER FROM PREVIOUS MONTH)
+   ============================================================================ */
+
 function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
   const [catId, setCatId] = useState('cat_groceries');
   const [limitStr, setLimitStr] = useState('');
+  const [rollover, setRollover] = useState(false);
 
   const addBudget = (e) => {
     e.preventDefault();
     if (!limitStr) return;
     setData((prev) => ({
       ...prev,
+      lastModified: new Date().toISOString(),
       budgets: [
         ...prev.budgets.filter((b) => b.categoryId !== catId),
-        { id: uid('bud'), categoryId: catId, monthlyLimit: toPaise(limitStr), rollover: false }
+        { id: uid('bud'), categoryId: catId, monthlyLimit: toPaise(limitStr), rollover }
       ]
     }));
     setLimitStr('');
+    setRollover(false);
     notify('Budget saved');
   };
+
+  const prevMonth = prevMonthKey(financials.currentMonth);
 
   return (
     <div className="space-y-4">
@@ -2260,6 +2776,10 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
             <label className="text-xs font-medium text-slate-500">Monthly Limit</label>
             <input type="number" step="0.01" required value={limitStr} onChange={(e) => setLimitStr(e.target.value)} placeholder="10000" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
           </div>
+          <label className="flex items-center gap-2 text-xs font-medium pb-2 cursor-pointer">
+            <input type="checkbox" checked={rollover} onChange={(e) => setRollover(e.target.checked)} />
+            <span>Rollover unused</span>
+          </label>
           <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Set Budget</button>
         </form>
       </Card>
@@ -2267,17 +2787,25 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {data.budgets.map((b) => {
           const cat = data.categories.find((c) => c.id === b.categoryId);
+          const prevSpent = Math.max(0, data.transactions
+            .filter((t) => getMonthKey(t.date) === prevMonth && t.categoryId === b.categoryId && (t.type === 'expense' || t.type === 'refund'))
+            .reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0));
+          const carriedOver = b.rollover ? Math.max(0, b.monthlyLimit - prevSpent) : 0;
+          const effectiveLimit = b.monthlyLimit + carriedOver;
+
           const spent = Math.max(0, data.transactions
             .filter((t) => getMonthKey(t.date) === financials.currentMonth && t.categoryId === b.categoryId && (t.type === 'expense' || t.type === 'refund'))
             .reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0));
-          const rem = b.monthlyLimit - spent;
-          const pct = b.monthlyLimit > 0 ? Math.round((spent / b.monthlyLimit) * 100) : 0;
+          const rem = effectiveLimit - spent;
+          const pct = effectiveLimit > 0 ? Math.round((spent / effectiveLimit) * 100) : 0;
           return (
             <Card key={b.id} className="p-5 space-y-3">
               <div className="flex justify-between items-start">
                 <div>
                   <h4 className="font-bold text-base">{cat?.name || 'Category'}</h4>
-                  <p className="text-xs text-slate-500">Planned: {fmt(b.monthlyLimit)} • Spent: {fmt(spent)}</p>
+                  <p className="text-xs text-slate-500">
+                    Budget: {fmt(effectiveLimit)}{carriedOver > 0 ? ` (${fmt(b.monthlyLimit)} + ${fmt(carriedOver, true)} rollover)` : ''} • Spent: {fmt(spent)}
+                  </p>
                 </div>
                 <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
                   pct >= 100 ? 'bg-rose-100 text-rose-700' : pct >= 80 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
@@ -2290,7 +2818,7 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
                 <span className={rem < 0 ? 'text-rose-600 font-semibold' : 'text-slate-500'}>
                   {rem >= 0 ? `Remaining: ${fmt(rem)}` : `Over budget by ${fmt(Math.abs(rem))}`}
                 </span>
-                {b.rollover && <span className="text-indigo-500 font-medium">Rollover Enabled</span>}
+                {b.rollover && <span className="text-indigo-500 font-medium">Rollover Active</span>}
               </div>
             </Card>
           );
@@ -2300,6 +2828,10 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
   );
 }
 
+/* ============================================================================
+12. RECURRING TRANSACTIONS & SIPS (FIXED CALENDAR DAY + DUE DATE APPROVAL + LINKED INVESTMENT)
+   ============================================================================ */
+
 function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
@@ -2308,25 +2840,33 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     amountStr: '',
     categoryId: 'cat_investment',
     sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
+    linkedInvestmentId: '',
     frequency: 'monthly',
-    nextDueDate: todayISO(),
+    dayOfMonth: 1,
+    startDate: todayISO(),
   });
 
-  const advanceDate = (iso, freq) => {
-    const d = new Date(iso + 'T00:00:00');
-    if (freq === 'monthly') d.setMonth(d.getMonth() + 1);
-    else if (freq === 'quarterly') d.setMonth(d.getMonth() + 3);
-    else if (freq === 'yearly') d.setFullYear(d.getFullYear() + 1);
-    else if (freq === 'weekly') d.setDate(d.getDate() + 7);
-    else d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 10);
-  };
+  const today = todayISO();
+  const dueItems = useMemo(
+    () => data.recurring.filter((r) => r.active && r.nextDueDate <= today).sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+    [data.recurring, today]
+  );
+  const futureItems = useMemo(
+    () => data.recurring.filter((r) => r.active && r.nextDueDate > today).sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+    [data.recurring, today]
+  );
 
   const handleAddRecurring = (e) => {
     e.preventDefault();
     const paise = toPaise(form.amountStr);
     if (!form.name.trim() || paise <= 0) return;
-    const defaultCat = form.type === 'investment' ? 'cat_investment' : form.type === 'loan_repayment' ? 'cat_loan_principal' : form.categoryId;
+    const defaultCat = form.type === 'investment'
+      ? 'cat_investment'
+      : form.type === 'loan_repayment'
+      ? 'cat_loan_principal'
+      : form.categoryId;
+    const dom = Math.max(1, Math.min(31, Number(form.dayOfMonth) || 1));
+    const nextDue = initialDueDateForSchedule(form.frequency, form.startDate || today, dom);
 
     setData((prev) => ({
       ...prev,
@@ -2339,50 +2879,87 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
           amount: paise,
           categoryId: defaultCat,
           sourceAccountId: form.sourceAccountId || prev.accounts[0]?.id || '',
+          linkedInvestmentId: form.type === 'investment' ? (form.linkedInvestmentId || '') : '',
           frequency: form.frequency,
-          nextDueDate: form.nextDueDate || todayISO(),
+          dayOfMonth: dom,
+          nextDueDate: nextDue,
           mode: 'confirm',
           active: true,
         },
         ...prev.recurring,
       ],
     }));
-    setForm({ name: '', type: 'investment', amountStr: '', categoryId: 'cat_investment', sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '', frequency: 'monthly', nextDueDate: todayISO() });
+
+    setForm({
+      name: '',
+      type: 'investment',
+      amountStr: '',
+      categoryId: 'cat_investment',
+      sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
+      linkedInvestmentId: '',
+      frequency: 'monthly',
+      dayOfMonth: 1,
+      startDate: todayISO(),
+    });
     setShowAdd(false);
-    notify('Recurring / SIP schedule added');
+    notify(`Schedule created • Next due ${formatDate(nextDue, data.preferences.dateFormat)}`);
   };
 
   const confirmRecurring = (rec) => {
     onSaveTx({
-      id: uid('tx'), date: todayISO(), type: rec.type, amount: rec.amount,
-      categoryId: rec.categoryId, sourceAccountId: rec.sourceAccountId,
-      paymentMethod: 'Auto-Debit', merchant: rec.name, description: `${rec.name} (Recurring)`,
+      id: uid('tx'),
+      date: rec.nextDueDate <= today ? rec.nextDueDate : today,
+      type: rec.type,
+      amount: rec.amount,
+      categoryId: rec.categoryId,
+      sourceAccountId: rec.sourceAccountId,
+      paymentMethod: 'Auto-Debit',
+      merchant: rec.name,
+      description: `${rec.name} (Confirmed)`,
       recurringId: rec.id,
     });
+
+    const nextDate = computeNextDueDate(rec.nextDueDate, rec.frequency, rec.dayOfMonth);
     setData((prev) => ({
       ...prev,
-      recurring: prev.recurring.map((r) => r.id === rec.id ? { ...r, nextDueDate: advanceDate(r.nextDueDate, r.frequency) } : r)
+      lastModified: new Date().toISOString(),
+      investments: rec.type === 'investment' && rec.linkedInvestmentId
+        ? prev.investments.map((inv) => inv.id === rec.linkedInvestmentId
+            ? {
+                ...inv,
+                investedAmount: (inv.investedAmount || 0) + rec.amount,
+                currentValue: (inv.currentValue || 0) + rec.amount,
+              }
+            : inv)
+        : prev.investments,
+      recurring: prev.recurring.map((r) => r.id === rec.id ? { ...r, nextDueDate: nextDate } : r),
     }));
   };
 
   const skipRecurring = (rec) => {
+    const nextDate = computeNextDueDate(rec.nextDueDate, rec.frequency, rec.dayOfMonth);
     setData((prev) => ({
       ...prev,
-      recurring: prev.recurring.map((r) => r.id === rec.id ? { ...r, nextDueDate: advanceDate(r.nextDueDate, r.frequency) } : r)
+      lastModified: new Date().toISOString(),
+      recurring: prev.recurring.map((r) => r.id === rec.id ? { ...r, nextDueDate: nextDate } : r),
     }));
-    notify(`Skipped "${rec.name}" and scheduled next date`, 'info');
+    notify(`Skipped "${rec.name}" • Next due ${formatDate(nextDate, data.preferences.dateFormat)}`, 'info');
   };
 
   const deleteRecurring = (id) => {
-    setData((prev) => ({ ...prev, recurring: prev.recurring.filter((r) => r.id !== id) }));
-    notify('Recurring schedule removed', 'info');
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      recurring: prev.recurring.filter((r) => r.id !== id),
+    }));
+    notify('Schedule deleted', 'info');
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 flex-1">
-          <strong>Confirmation Mode Active:</strong> Scheduled SIPs and bills are never silently deducted. Review and confirm or skip each due item.
+          <strong>Confirmation Mode:</strong> Monthly SIPs run on your chosen calendar day (e.g. 1st or 15th) and only appear under <strong>Due for Approval</strong> on or after their due date. Linked SIPs automatically increase the linked investment.
         </div>
         <button
           onClick={() => setShowAdd((s) => !s)}
@@ -2397,10 +2974,10 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
           <form onSubmit={handleAddRecurring} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div>
               <label className="text-xs font-medium text-slate-500">Schedule Name *</label>
-              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Parag Parikh Flexi Cap SIP" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Nifty 50 Monthly SIP" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-500">Transaction Type</label>
+              <label className="text-xs font-medium text-slate-500">Type</label>
               <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 <option value="investment">Investment / SIP</option>
                 <option value="expense">Expense / Bill</option>
@@ -2415,12 +2992,21 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
             <div>
               <label className="text-xs font-medium text-slate-500">Frequency</label>
               <select value={form.frequency} onChange={(e) => setForm((p) => ({ ...p, frequency: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
+                <option value="monthly">Monthly (Fixed Day)</option>
                 <option value="quarterly">Quarterly</option>
+                <option value="half_yearly">Half-Yearly</option>
                 <option value="yearly">Yearly</option>
+                <option value="weekly">Weekly</option>
+                <option value="daily">Daily</option>
               </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Day of Month (1–31)</label>
+              <input type="number" min="1" max="31" value={form.dayOfMonth} onChange={(e) => setForm((p) => ({ ...p, dayOfMonth: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Start Date</label>
+              <input type="date" value={form.startDate} onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Source Account</label>
@@ -2428,50 +3014,104 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
                 {data.accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </div>
-            <div>
-              <label className="text-xs font-medium text-slate-500">Next Due Date</label>
-              <input type="date" value={form.nextDueDate} onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-            </div>
-            <div className="sm:col-span-2 flex justify-end">
+            {form.type === 'investment' && (
+              <div>
+                <label className="text-xs font-medium text-slate-500">Link to Investment</label>
+                <select value={form.linkedInvestmentId} onChange={(e) => setForm((p) => ({ ...p, linkedInvestmentId: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                  <option value="">None (Standalone SIP)</option>
+                  {data.investments.filter((i) => i.type !== 'fixed_deposit').map((inv) => (
+                    <option key={inv.id} value={inv.id}>{inv.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className={`${form.type === 'investment' ? 'sm:col-span-2 lg:col-span-4' : 'sm:col-span-1'} flex justify-end`}>
               <button type="submit" className={`px-5 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>Save Schedule</button>
             </div>
           </form>
         </Card>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {data.recurring.length === 0 ? (
-          <Card className="p-8 text-center text-slate-400 col-span-full">No recurring items or SIPs yet. Click "Add SIP / Recurring" above.</Card>
-        ) : data.recurring.map((r) => {
-          const isDue = r.nextDueDate <= todayISO();
-          return (
-            <Card key={r.id} className={`p-5 space-y-3 ${isDue ? 'border-amber-400 dark:border-amber-700' : ''}`}>
-              <div className="flex justify-between items-start gap-2">
-                <div>
-                  <span className="text-[11px] uppercase font-semibold text-slate-400">{r.frequency} • {r.type.replace('_', ' ')}</span>
-                  <h4 className="font-bold text-base">{r.name}</h4>
-                  <p className="text-xs text-slate-500">Next Due: {formatDate(r.nextDueDate, data.preferences.dateFormat)}</p>
+      {/* Due for Approval (Only items with nextDueDate <= today) */}
+      <div className="space-y-3">
+        <h3 className="font-bold text-sm uppercase tracking-wider text-amber-600 dark:text-amber-400">
+          Due for Approval ({dueItems.length})
+        </h3>
+        {dueItems.length === 0 ? (
+          <Card className="p-5 text-xs text-slate-400">
+            No items are due for approval today ({formatDate(today, data.preferences.dateFormat)}). Schedules due on future dates appear below.
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {dueItems.map((r) => {
+              const linkedInv = data.investments.find((i) => i.id === r.linkedInvestmentId);
+              return (
+                <Card key={r.id} className="p-5 space-y-3 border-amber-400 dark:border-amber-700">
+                  <div className="flex justify-between items-start gap-2">
+                    <div>
+                      <span className="text-[11px] uppercase font-semibold text-amber-600">
+                        {r.frequency} (Day {r.dayOfMonth || '—'}) • Due {formatDate(r.nextDueDate, data.preferences.dateFormat)}
+                      </span>
+                      <h4 className="font-bold text-base">{r.name}</h4>
+                      {linkedInv && <p className="text-xs text-emerald-600 dark:text-emerald-400">Linked to: {linkedInv.name}</p>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="text-lg font-bold">{fmt(r.amount)}</div>
+                      <button onClick={() => deleteRecurring(r.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400" title="Delete">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button onClick={() => confirmRecurring(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Confirm & Record</button>
+                    <button onClick={() => skipRecurring(r)} className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">Skip</button>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Upcoming Schedule (Future dates > today) */}
+      <div className="space-y-3">
+        <h3 className="font-bold text-sm uppercase tracking-wider text-slate-500">
+          Upcoming Schedule ({futureItems.length})
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {futureItems.map((r) => {
+            const linkedInv = data.investments.find((i) => i.id === r.linkedInvestmentId);
+            return (
+              <Card key={r.id} className="p-5 space-y-2">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <span className="text-[11px] uppercase font-semibold text-slate-400">
+                      {r.frequency} (Day {r.dayOfMonth || '—'}) • Next Due {formatDate(r.nextDueDate, data.preferences.dateFormat)}
+                    </span>
+                    <h4 className="font-bold text-base">{r.name}</h4>
+                    {linkedInv && <p className="text-xs text-slate-500">Linked to: {linkedInv.name}</p>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="text-lg font-bold">{fmt(r.amount)}</div>
+                    <button onClick={() => deleteRecurring(r.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400" title="Delete">
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="text-lg font-bold">{fmt(r.amount)}</div>
-                  <button onClick={() => deleteRecurring(r.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400" title="Delete Schedule">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button onClick={() => confirmRecurring(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Confirm & Record</button>
-                <button onClick={() => skipRecurring(r)} className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">Skip</button>
-              </div>
-            </Card>
-          );
-        })}
+              </Card>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
 }
 
-function LoansView({ data, setData, fmt, theme, notify }) {
+/* ============================================================================
+13. LOANS & LIABILITIES (WITH + ADD LOAN & RECORD EMI SPLIT)
+   ============================================================================ */
+
+function LoansView({ data, setData, fmt, theme, onSaveTx, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
     name: '',
@@ -2483,6 +3123,11 @@ function LoansView({ data, setData, fmt, theme, notify }) {
     nextDueDate: todayISO(),
     notes: '',
   });
+
+  const [emiLoan, setEmiLoan] = useState(null);
+  const [principalPaidStr, setPrincipalPaidStr] = useState('');
+  const [interestPaidStr, setInterestPaidStr] = useState('');
+  const [payAccountId, setPayAccountId] = useState(data.accounts.find((a) => !a.archived && a.type !== 'credit_card')?.id || '');
 
   const totalOut = data.loans.reduce((s, l) => s + (l.outstanding || 0), 0);
 
@@ -2517,6 +3162,62 @@ function LoansView({ data, setData, fmt, theme, notify }) {
     notify('Loan / liability record added');
   };
 
+  const handleRecordEmi = (e) => {
+    e.preventDefault();
+    if (!emiLoan) return;
+    const pPaid = Math.max(0, toPaise(principalPaidStr));
+    const iPaid = Math.max(0, toPaise(interestPaidStr));
+    if (pPaid === 0 && iPaid === 0) return;
+
+    if (pPaid > 0) {
+      onSaveTx({
+        id: uid('tx'),
+        date: todayISO(),
+        type: 'loan_repayment',
+        amount: pPaid,
+        categoryId: 'cat_loan_principal',
+        sourceAccountId: payAccountId,
+        destAccountId: '',
+        paymentMethod: 'Auto-Debit',
+        merchant: emiLoan.name,
+        description: `${emiLoan.name} — Principal Repayment`,
+        notes: '',
+      });
+    }
+    if (iPaid > 0) {
+      onSaveTx({
+        id: uid('tx'),
+        date: todayISO(),
+        type: 'expense',
+        amount: iPaid,
+        categoryId: 'cat_interest',
+        sourceAccountId: payAccountId,
+        destAccountId: '',
+        paymentMethod: 'Auto-Debit',
+        merchant: emiLoan.name,
+        description: `${emiLoan.name} — Interest Portion`,
+        notes: '',
+      });
+    }
+
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      loans: prev.loans.map((l) => l.id === emiLoan.id
+        ? {
+            ...l,
+            outstanding: Math.max(0, (l.outstanding || 0) - pPaid),
+            nextDueDate: computeNextDueDate(l.nextDueDate || todayISO(), 'monthly'),
+          }
+        : l),
+    }));
+
+    setEmiLoan(null);
+    setPrincipalPaidStr('');
+    setInterestPaidStr('');
+    notify('EMI recorded: principal reduced & interest logged separately');
+  };
+
   const handleDeleteLoan = (id) => {
     setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), loans: prev.loans.filter((l) => l.id !== id) }));
     notify('Loan record removed', 'info');
@@ -2525,7 +3226,7 @@ function LoansView({ data, setData, fmt, theme, notify }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs sm:text-sm text-slate-500">Track loans and borrowed amounts toward your total liabilities.</p>
+        <p className="text-xs sm:text-sm text-slate-500">Principal payments reduce liabilities; interest counts separately as expense.</p>
         <button
           onClick={() => setShowAdd((s) => !s)}
           className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold ${theme.primary}`}
@@ -2580,7 +3281,7 @@ function LoansView({ data, setData, fmt, theme, notify }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {data.loans.length === 0 ? (
-          <Card className="p-8 text-center text-slate-400 col-span-full">No loans recorded yet. Click "Add Loan" above.</Card>
+          <Card className="p-8 text-center text-slate-400 col-span-full">No loans recorded yet. Click &quot;Add Loan&quot; above.</Card>
         ) : data.loans.map((loan) => {
           const paid = Math.max(0, (loan.principal || 0) - (loan.outstanding || 0));
           const pct = loan.principal > 0 ? Math.min(100, Math.round((paid / loan.principal) * 100)) : 0;
@@ -2608,20 +3309,62 @@ function LoansView({ data, setData, fmt, theme, notify }) {
               <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                 <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} />
               </div>
-              <div className="text-xs text-slate-500 flex justify-between">
-                <span>{pct}% repaid</span>
-                <span>Next Due: {formatDate(loan.nextDueDate, data.preferences.dateFormat)}</span>
+              <div className="text-xs text-slate-500 flex items-center justify-between pt-1">
+                <span>{pct}% repaid • Due {formatDate(loan.nextDueDate, data.preferences.dateFormat)}</span>
+                <button
+                  onClick={() => {
+                    setEmiLoan(loan);
+                    const totalEmi = fromPaise(loan.emi || 0);
+                    const estInterest = Number((totalEmi * ((loan.interestRate || 0) / 100) / 12).toFixed(2));
+                    const estPrincipal = Math.max(0, Number((totalEmi - estInterest).toFixed(2)));
+                    setPrincipalPaidStr(estPrincipal > 0 ? String(estPrincipal) : '');
+                    setInterestPaidStr(estInterest > 0 ? String(estInterest) : '');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${theme.primary}`}
+                >
+                  Record EMI
+                </button>
               </div>
             </Card>
           );
         })}
       </div>
+
+      {emiLoan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-md w-full p-6 shadow-2xl space-y-4">
+            <h3 className="font-bold">Record Repayment: {emiLoan.name}</h3>
+            <form onSubmit={handleRecordEmi} className="space-y-3">
+              <div>
+                <label className="text-xs font-medium text-slate-500">Pay From Account</label>
+                <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                  {data.accounts.filter((a) => !a.archived && a.type !== 'credit_card').map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Principal Paid</label>
+                  <input type="number" step="0.01" value={principalPaidStr} onChange={(e) => setPrincipalPaidStr(e.target.value)} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-500">Interest Paid</label>
+                  <input type="number" step="0.01" value={interestPaidStr} onChange={(e) => setInterestPaidStr(e.target.value)} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold" />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEmiLoan(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
+                <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Save Repayment</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 /* ============================================================================
-9. REPORTS, NET WORTH, GOALS, SETTINGS & ONBOARDING
+14. REPORTS, NET WORTH & GOALS (WITH GOAL CREATION & CONTRIBUTION)
    ============================================================================ */
 
 function ReportsView({ data, financials, fmt }) {
@@ -2658,8 +3401,7 @@ function NetWorthView({ financials, fmt }) {
     { label: 'Cash in Hand', value: financials.cash },
     { label: 'Bank Accounts', value: financials.bank },
     { label: 'Digital Wallets', value: financials.wallets },
-    { label: 'Fixed Deposits', value: financials.fixedDeposits },
-    { label: 'Investments (Current Value)', value: financials.totalInvestments },
+    { label: 'Investments & Fixed Deposits', value: financials.totalInvestments },
   ];
   const liabilities = [
     { label: 'Credit Card Outstanding', value: financials.ccOutstanding },
@@ -2696,42 +3438,107 @@ function NetWorthView({ financials, fmt }) {
   );
 }
 
-function GoalsView({ data, fmt, theme }) {
+function GoalsView({ data, setData, fmt, theme, notify }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({ name: '', targetStr: '', savedStr: '', targetDate: addMonthsToISO(todayISO(), 12) });
+
+  const handleAddGoal = (e) => {
+    e.preventDefault();
+    if (!form.name.trim() || toPaise(form.targetStr) <= 0) return;
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      goals: [
+        {
+          id: uid('goal'),
+          name: form.name.trim(),
+          targetAmount: toPaise(form.targetStr),
+          currentSaved: toPaise(form.savedStr),
+          targetDate: form.targetDate || addMonthsToISO(todayISO(), 12),
+          linkedAccountId: '',
+        },
+        ...prev.goals,
+      ],
+    }));
+    setForm({ name: '', targetStr: '', savedStr: '', targetDate: addMonthsToISO(todayISO(), 12) });
+    setShowAdd(false);
+    notify('Financial goal added');
+  };
+
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      {data.goals.map((g) => {
-        const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentSaved / g.targetAmount) * 100)) : 0;
-        const rem = Math.max(0, g.targetAmount - g.currentSaved);
-        const monthsLeft = Math.max(1, Math.round((new Date(g.targetDate) - new Date()) / (1000 * 60 * 60 * 24 * 30.4)));
-        const reqMonthly = Math.ceil(rem / monthsLeft);
-        return (
-          <Card key={g.id} className="p-5 space-y-3">
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <button onClick={() => setShowAdd((s) => !s)} className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold ${theme.primary}`}>
+          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add Goal'}
+        </button>
+      </div>
+
+      {showAdd && (
+        <Card className="p-5">
+          <form onSubmit={handleAddGoal} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
             <div>
-              <h4 className="font-bold text-base">{g.name}</h4>
-              <p className="text-xs text-slate-500">Target Date: {formatDate(g.targetDate, data.preferences.dateFormat)}</p>
+              <label className="text-xs font-medium text-slate-500">Goal Name *</label>
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Emergency Fund" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
-            <div className="flex justify-between text-sm font-bold">
-              <span>{fmt(g.currentSaved)}</span>
-              <span className="text-slate-400">{fmt(g.targetAmount)}</span>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Target Amount *</label>
+              <input type="number" step="0.01" required value={form.targetStr} onChange={(e) => setForm((p) => ({ ...p, targetStr: e.target.value }))} placeholder="300000" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
-            <div className="h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: theme.hex }} />
+            <div>
+              <label className="text-xs font-medium text-slate-500">Saved So Far</label>
+              <input type="number" step="0.01" value={form.savedStr} onChange={(e) => setForm((p) => ({ ...p, savedStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
-            <div className="text-xs text-slate-500 flex justify-between">
-              <span>{pct}% achieved</span>
-              <span>Need {fmt(reqMonthly)}/mo</span>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Target Date</label>
+              <input type="date" value={form.targetDate} onChange={(e) => setForm((p) => ({ ...p, targetDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
-          </Card>
-        );
-      })}
+            <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Create Goal</button>
+          </form>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {data.goals.map((g) => {
+          const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentSaved / g.targetAmount) * 100)) : 0;
+          const rem = Math.max(0, g.targetAmount - g.currentSaved);
+          const monthsLeft = Math.max(1, Math.round((new Date(g.targetDate) - new Date()) / (1000 * 60 * 60 * 24 * 30.4)));
+          const reqMonthly = Math.ceil(rem / monthsLeft);
+          return (
+            <Card key={g.id} className="p-5 space-y-3">
+              <div>
+                <h4 className="font-bold text-base">{g.name}</h4>
+                <p className="text-xs text-slate-500">Target Date: {formatDate(g.targetDate, data.preferences.dateFormat)}</p>
+              </div>
+              <div className="flex justify-between text-sm font-bold">
+                <span>{fmt(g.currentSaved)}</span>
+                <span className="text-slate-400">{fmt(g.targetAmount)}</span>
+              </div>
+              <div className="h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: theme.hex }} />
+              </div>
+              <div className="text-xs text-slate-500 flex justify-between">
+                <span>{pct}% achieved</span>
+                <span>Need {fmt(reqMonthly)}/mo</span>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfig, onCreateBackup, onLoadDemo, onStartFresh }) {
+/* ============================================================================
+15. SETTINGS, CUSTOM CATEGORIES/TAGS, AUTO-SYNC & BACKUPS
+   ============================================================================ */
+
+function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveConfig, setDriveConfig, onConnectDrive, onCreateBackup, onLoadDemo, onStartFresh }) {
   const [importError, setImportError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [driveError, setDriveError] = useState('');
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatType, setNewCatType] = useState('expense');
+  const [newTag, setNewTag] = useState('');
 
   const exportJSON = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -2766,59 +3573,12 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
     reader.readAsText(file);
   };
 
-  const handleConnectDrive = async () => {
-    setDriveError('');
-    setSyncing(true);
-    try {
-      if (!navigator.onLine) {
-        throw new Error('You appear to be offline. Reconnect to the internet and try again.');
-      }
-      const token = await googleDriveClient.requestAccessToken({
-        clientId: driveConfig.clientId,
-        storageMode: driveConfig.storageMode,
-        prompt: 'consent',
-      });
-      const email = await googleDriveClient.fetchUserEmail(token);
-      const remote = await googleDriveClient.loadWorkspace(driveConfig.storageMode);
-
-      if (remote?.workspace && remote.workspace.schemaVersion) {
-        onCreateBackup('Pre-Drive-Sync Safety Snapshot');
-        setData({ ...remote.workspace, isDemoMode: false });
-        setDriveConfig((p) => ({
-          ...p,
-          connected: true,
-          userEmail: email,
-          fileId: remote.fileId,
-          lastSyncedAt: remote.modifiedTime || new Date().toISOString(),
-        }));
-        notify(`Loaded your saved data from Google Drive (${email || 'Google Account'})`);
-      } else {
-        const saved = await googleDriveClient.saveWorkspace({ ...data, isDemoMode: false }, driveConfig.storageMode, null);
-        setDriveConfig((p) => ({
-          ...p,
-          connected: true,
-          userEmail: email,
-          fileId: saved.fileId,
-          lastSyncedAt: saved.modifiedTime,
-        }));
-        notify(`Connected & created Drive backup for ${email || 'Google Account'}`);
-      }
-
-      window.localStorage?.setItem(CLIENT_ID_STORAGE_KEY, driveConfig.clientId.trim());
-    } catch (err) {
-      setDriveError(err.message || 'Google Drive connection failed.');
-      notify(err.message || 'Google Drive connection failed.', 'error');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const handleSyncNow = async () => {
     setDriveError('');
     setSyncing(true);
     try {
-      if (!navigator.onLine) {
-        throw new Error('Network offline: changes stay in your current session until you reconnect.');
+      if (!isOnline) {
+        throw new Error('You are offline — changes won\'t get saved to Google Drive until reconnected.');
       }
       if (!googleDriveClient.hasValidToken()) {
         await googleDriveClient.requestAccessToken({
@@ -2827,12 +3587,14 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
           prompt: '',
         });
       }
-      const saved = await googleDriveClient.saveWorkspace({ ...data, isDemoMode: false }, driveConfig.storageMode, driveConfig.fileId || null);
+      const payloadToSave = { ...data, isDemoMode: false };
+      const saved = await googleDriveClient.saveWorkspace(payloadToSave, driveConfig.storageMode, driveConfig.fileId || null);
       setDriveConfig((p) => ({
         ...p,
         connected: true,
         fileId: saved.fileId,
         lastSyncedAt: saved.modifiedTime,
+        remoteLastModified: payloadToSave.lastModified,
       }));
       notify('Synced latest financial data to Google Drive');
     } catch (err) {
@@ -2848,6 +3610,36 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
     setDriveConfig((p) => ({ ...p, connected: false, userEmail: '', fileId: null }));
     setDriveError('');
     notify('Disconnected Google Drive session', 'info');
+  };
+
+  const addCustomCategory = (e) => {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      categories: [
+        ...prev.categories,
+        {
+          id: uid('cat'),
+          name: newCatName.trim(),
+          group: newCatType === 'income' ? 'Income' : 'Custom',
+          type: newCatType,
+          color: CHART_COLORS[prev.categories.length % CHART_COLORS.length],
+        },
+      ],
+    }));
+    setNewCatName('');
+    notify('Custom category added');
+  };
+
+  const addTag = (e) => {
+    e.preventDefault();
+    const clean = newTag.trim();
+    if (!clean || data.tags.includes(clean)) return;
+    setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), tags: [...prev.tags, clean] }));
+    setNewTag('');
+    notify('Tag added');
   };
 
   return (
@@ -2904,20 +3696,56 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
         </div>
       </Card>
 
+      {/* Custom Categories & Tags */}
+      <Card className="p-5 space-y-4">
+        <h3 className="font-bold text-base flex items-center gap-2"><Tag className="w-4 h-4" /> Custom Categories & Tags</h3>
+        <form onSubmit={addCustomCategory} className="flex flex-wrap gap-2">
+          <input value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="New category name..." className="flex-1 min-w-[180px] px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+          <select value={newCatType} onChange={(e) => setNewCatType(e.target.value)} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+          <button type="submit" className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Add Category</button>
+        </form>
+        <form onSubmit={addTag} className="flex gap-2">
+          <input value={newTag} onChange={(e) => setNewTag(e.target.value)} placeholder="Add tag (e.g. Diwali, Tax)..." className="flex-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+          <button type="submit" className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">Add Tag</button>
+        </form>
+        <div className="flex flex-wrap gap-1.5">
+          {data.tags.map((t) => (
+            <span key={t} className="px-2.5 py-1 rounded-full text-xs bg-slate-100 dark:bg-slate-800 font-medium">#{t}</span>
+          ))}
+        </div>
+      </Card>
+
+      {/* Google Drive Sync & Auto-Sync */}
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-base flex items-center gap-2"><FolderSync className="w-4 h-4" /> Google Drive Sync</h3>
           <span className={`text-xs px-2.5 py-1 rounded-full font-semibold ${
-            driveConfig.connected
+            !isOnline
+              ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+              : driveConfig.connected
               ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200'
               : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200'
           }`}>
-            {driveConfig.connected ? 'Connected to Google Drive' : 'Ready to Connect'}
+            {!isOnline ? 'Offline' : driveConfig.connected ? 'Connected' : 'Not Signed In'}
           </span>
         </div>
-        <p className="text-xs text-slate-500 leading-relaxed">
-          Each user signs in with their own Google account and stores their own separate financial file in their own Google Drive—never shared with you or other users.
-        </p>
+
+        <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+          <div>
+            <div className="text-sm font-semibold">Auto-Sync to Google Drive</div>
+            <div className="text-xs text-slate-500">Automatically saves changes to your Google Drive when connected and online (enabled by default).</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(data.preferences.autoSync)}
+            onChange={(e) => setData((p) => ({ ...p, preferences: { ...p.preferences, autoSync: e.target.checked } }))}
+            className="w-4 h-4"
+          />
+        </label>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="text-xs font-medium text-slate-500">Google OAuth Client ID</label>
@@ -2936,7 +3764,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
               className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
             >
               <option value="appDataFolder">App Data Folder (Hidden & Isolated)</option>
-              <option value="dedicatedFolder">Dedicated "LedgerFlow" Folder (Visible)</option>
+              <option value="dedicatedFolder">Dedicated &quot;LedgerFlow&quot; Folder (Visible)</option>
             </select>
           </div>
         </div>
@@ -2945,23 +3773,23 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
           {!driveConfig.connected ? (
             <button
               type="button"
-              disabled={syncing}
-              onClick={handleConnectDrive}
+              disabled={authBusy || syncing}
+              onClick={onConnectDrive}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary} disabled:opacity-50`}
             >
               <Cloud className="w-4 h-4" />
-              {syncing ? 'Connecting...' : 'Sign in & Connect Google Drive'}
+              {authBusy ? 'Signing in...' : 'Sign in with Google'}
             </button>
           ) : (
             <>
               <button
                 type="button"
-                disabled={syncing}
+                disabled={syncing || !isOnline}
                 onClick={handleSyncNow}
                 className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary} disabled:opacity-50`}
               >
                 <FolderSync className="w-4 h-4" />
-                {syncing ? 'Syncing...' : 'Sync Now to Drive'}
+                {syncing ? 'Syncing...' : 'Sync Now'}
               </button>
               <button
                 type="button"
@@ -2974,7 +3802,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
           )}
           {driveConfig.userEmail && (
             <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-              Signed in as {driveConfig.userEmail}
+              {driveConfig.userEmail}
             </span>
           )}
           {driveConfig.lastSyncedAt && (
@@ -2988,6 +3816,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
         )}
       </Card>
 
+      {/* Data Portability & Backups */}
       <Card className="p-5 space-y-4">
         <h3 className="font-bold text-base flex items-center gap-2"><Database className="w-4 h-4" /> Data Portability, Backups & Demo Mode</h3>
         <div className="flex flex-wrap gap-2">
@@ -2998,14 +3827,14 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
             <Upload className="w-4 h-4" /> Import JSON Backup
             <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
           </label>
-          <button onClick={() => onCreateBackup('Manual Snapshot')} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">
+          <button onClick={() => { onCreateBackup('Manual Snapshot'); notify('Snapshot saved'); }} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">
             <ShieldCheck className="w-4 h-4" /> Save Snapshot
           </button>
           <button onClick={onLoadDemo} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">
             <RotateCcw className="w-4 h-4" /> Reload Demo Data
           </button>
           <button onClick={onStartFresh} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950 text-rose-600">
-            <LogOut className="w-4 h-4" /> Clear & Start Fresh
+            <LogOut className="w-4 h-4" /> Reset / Front Page
           </button>
         </div>
         {importError && <p className="text-xs text-rose-600 font-medium">{importError}</p>}
@@ -3030,62 +3859,97 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
   );
 }
 
-function OnboardingWizard({ theme, onComplete, onLoadDemo }) {
+/* ============================================================================
+16. FRONT-PAGE SIGN-IN & ONBOARDING SCREEN
+   ============================================================================ */
+
+function FrontPageOnboarding({ theme, isOnline, authBusy, onGoogleSignIn, onStartFresh, onLoadDemo }) {
   const [name, setName] = useState('');
   const [currency, setCurrency] = useState('INR');
   const [fy, setFy] = useState('apr-mar');
 
+  const prefs = { displayName: name || 'Personal User', currency, financialYear: fy };
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
-      <Card className="max-w-md w-full p-6 sm:p-8 space-y-6 shadow-xl">
-        <div className="text-center space-y-2">
-          <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center shadow ${theme.primary}`}>
-            <Wallet className="w-6 h-6" />
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight">Welcome to LedgerFlow</h1>
-          <p className="text-sm text-slate-500">Private, manual personal finance ledger with strict accounting integrity.</p>
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {!isOnline && (
+        <div className="bg-rose-600 text-white px-4 py-2 text-xs font-medium flex items-center justify-center gap-2">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>You are offline — changes won&apos;t get saved to Google Drive until reconnected.</span>
         </div>
+      )}
 
-        <div className="space-y-3">
-          <div>
-            <label className="text-xs font-medium text-slate-500">Your Name</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Aarav" className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-medium text-slate-500">Currency</label>
-              <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
-                <option value="INR">INR (₹)</option>
-                <option value="USD">USD ($)</option>
-                <option value="EUR">EUR (€)</option>
-                <option value="GBP">GBP (£)</option>
-              </select>
+      <div className="flex-1 flex items-center justify-center p-4">
+        <Card className="max-w-md w-full p-6 sm:p-8 space-y-6 shadow-xl">
+          <div className="text-center space-y-2">
+            <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center shadow ${theme.primary}`}>
+              <Wallet className="w-6 h-6" />
             </div>
-            <div>
-              <label className="text-xs font-medium text-slate-500">Financial Year</label>
-              <select value={fy} onChange={(e) => setFy(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
-                <option value="apr-mar">Apr – Mar</option>
-                <option value="jan-dec">Jan – Dec</option>
-              </select>
-            </div>
+            <h1 className="text-2xl font-bold tracking-tight">LedgerFlow</h1>
+            <p className="text-sm text-slate-500">
+              Sign in with Google to sync your private financial data across devices in your own Google Drive (auto-sync enabled by default).
+            </p>
           </div>
-        </div>
 
-        <div className="space-y-2.5">
           <button
-            onClick={() => onComplete({ displayName: name || 'Personal User', currency, financialYear: fy })}
-            className={`w-full py-3 rounded-xl font-semibold text-sm ${theme.primary}`}
+            type="button"
+            disabled={authBusy || !isOnline}
+            onClick={() => onGoogleSignIn(prefs)}
+            className={`w-full py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 shadow ${theme.primary} disabled:opacity-50`}
           >
-            Start Fresh Workspace
+            <Cloud className="w-4 h-4" />
+            {authBusy ? 'Signing in with Google...' : 'Sign in with Google & Sync Drive'}
           </button>
-          <button
-            onClick={onLoadDemo}
-            className="w-full py-3 rounded-xl font-semibold text-sm bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700"
-          >
-            Explore Demo Mode (Indian Sample Data)
-          </button>
-        </div>
-      </Card>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+            <span className="px-3 text-xs text-slate-400">or configure & start locally</span>
+            <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-medium text-slate-500">Your Name</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Piyush" className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-slate-500">Currency</label>
+                <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                  <option value="INR">INR (₹)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="GBP">GBP (£)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-500">Financial Year</label>
+                <select value={fy} onChange={(e) => setFy(e.target.value)} className="w-full mt-1 px-3 py-2.5 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                  <option value="apr-mar">Apr – Mar</option>
+                  <option value="jan-dec">Jan – Dec</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => onStartFresh(prefs)}
+              className="w-full py-2.5 rounded-xl font-semibold text-sm bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700"
+            >
+              Start Fresh Workspace
+            </button>
+            <button
+              type="button"
+              onClick={onLoadDemo}
+              className="w-full py-2.5 rounded-xl font-medium text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+            >
+              Explore Demo Mode (Indian Sample Data)
+            </button>
+          </div>
+        </Card>
+      </div>
     </div>
   );
 }
