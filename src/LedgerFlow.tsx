@@ -420,7 +420,7 @@ function parseNaturalLanguage(input, accounts) {
 const DRIVE_FILE_NAME = 'ledgerflow_data_v1.json';
 const DRIVE_FOLDER_NAME = 'LedgerFlow';
 const CLIENT_ID_STORAGE_KEY = 'ledgerflow_google_client_id_v1';
-
+const DEFAULT_GOOGLE_CLIENT_ID = '543093966761-8rpetducpbhc20019psd3vo465e9tnke.apps.googleusercontent.com';
 const googleDriveClient = {
   tokenClient: null,
   accessToken: '',
@@ -616,7 +616,9 @@ export default function App() {
   const [privacyHide, setPrivacyHide] = useState(false);
 
   const [driveConfig, setDriveConfig] = useState(() => ({
-    clientId: (typeof window !== 'undefined' && window.localStorage?.getItem(CLIENT_ID_STORAGE_KEY)) || '',
+    clientId:
+      (typeof window !== 'undefined' && window.localStorage?.getItem(CLIENT_ID_STORAGE_KEY)) ||
+      DEFAULT_GOOGLE_CLIENT_ID,
     storageMode: 'appDataFolder',
     connected: false,
     userEmail: '',
