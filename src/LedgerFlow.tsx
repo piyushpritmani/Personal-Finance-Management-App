@@ -414,7 +414,195 @@ function parseNaturalLanguage(input, accounts) {
 }
 
 /* ============================================================================
-4. MAIN APP COMPONENT
+4. GOOGLE DRIVE OAUTH & REST API CLIENT (USER-OWNED STORAGE)
+   ============================================================================ */
+
+const DRIVE_FILE_NAME = 'ledgerflow_data_v1.json';
+const DRIVE_FOLDER_NAME = 'LedgerFlow';
+const CLIENT_ID_STORAGE_KEY = 'ledgerflow_google_client_id_v1';
+
+const googleDriveClient = {
+  tokenClient: null,
+  accessToken: '',
+  tokenExpiresAt: 0,
+
+  hasValidToken() {
+    return Boolean(this.accessToken && Date.now() < this.tokenExpiresAt - 10000);
+  },
+
+  requestAccessToken({ clientId, storageMode, prompt = '' }) {
+    return new Promise((resolve, reject) => {
+      const gis = window.google?.accounts?.oauth2;
+      if (!gis) {
+        reject(new Error('Google Sign-In script did not load. Check your internet connection or ad-blocker.'));
+        return;
+      }
+      if (!clientId || !clientId.trim()) {
+        reject(new Error('Please enter a valid Google OAuth Web Client ID first.'));
+        return;
+      }
+
+      const scope =
+        storageMode === 'dedicatedFolder'
+          ? 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email'
+          : 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
+
+      this.tokenClient = gis.initTokenClient({
+        client_id: clientId.trim(),
+        scope,
+        callback: (resp) => {
+          if (!resp || resp.error) {
+            const msg = resp?.error_description || resp?.error || 'Google sign-in was cancelled or denied.';
+            reject(new Error(msg));
+            return;
+          }
+          this.accessToken = resp.access_token;
+          this.tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+          resolve(this.accessToken);
+        },
+        error_callback: (err) => {
+          reject(new Error(err?.message || 'Could not start Google OAuth popup.'));
+        },
+      });
+
+      this.tokenClient.requestAccessToken({ prompt });
+    });
+  },
+
+  async fetchUserEmail(accessToken) {
+    const res = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return '';
+    const profile = await res.json();
+    return profile.email || '';
+  },
+
+  async apiFetch(url, options = {}) {
+    if (!this.hasValidToken()) {
+      const err = new Error('Google session expired. Please reconnect your Google account.');
+      err.code = 'TOKEN_EXPIRED';
+      throw err;
+    }
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+        ...(options.headers || {}),
+      },
+    });
+    if (res.status === 401 || res.status === 403) {
+      this.accessToken = '';
+      const err = new Error('Google Drive permission expired or was revoked. Please sign in again.');
+      err.code = 'AUTH_ERROR';
+      throw err;
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`Google Drive API error (${res.status}): ${text || res.statusText}`);
+    }
+    return res;
+  },
+
+  async ensureAppFolderId() {
+    const q = encodeURIComponent(
+      `name='${DRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+    );
+    const searchRes = await this.apiFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+    const searchJson = await searchRes.json();
+    if (searchJson.files && searchJson.files.length > 0) {
+      return searchJson.files[0].id;
+    }
+
+    const createRes = await this.apiFetch('https://www.googleapis.com/drive/v3/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: DRIVE_FOLDER_NAME,
+        mimeType: 'application/vnd.google-apps.folder',
+      }),
+    });
+    const created = await createRes.json();
+    return created.id;
+  },
+
+  async findDataFile(storageMode) {
+    if (storageMode === 'appDataFolder') {
+      const q = encodeURIComponent(`name='${DRIVE_FILE_NAME}' and trashed=false`);
+      const res = await this.apiFetch(
+        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`
+      );
+      const json = await res.json();
+      return json.files?.[0] || null;
+    }
+
+    const folderId = await this.ensureAppFolderId();
+    const q = encodeURIComponent(`name='${DRIVE_FILE_NAME}' and '${folderId}' in parents and trashed=false`);
+    const res = await this.apiFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)`
+    );
+    const json = await res.json();
+    return json.files?.[0] || null;
+  },
+
+  async loadWorkspace(storageMode) {
+    const file = await this.findDataFile(storageMode);
+    if (!file) return null;
+    const res = await this.apiFetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`);
+    const text = await res.text();
+    return { fileId: file.id, modifiedTime: file.modifiedTime, workspace: JSON.parse(text) };
+  },
+
+  async saveWorkspace(workspace, storageMode, existingFileId = null) {
+    const cleanPayload = JSON.stringify({ ...workspace, lastModified: new Date().toISOString() }, null, 2);
+    let fileId = existingFileId;
+
+    if (!fileId) {
+      const found = await this.findDataFile(storageMode);
+      fileId = found?.id || null;
+    }
+
+    if (!fileId) {
+      const metadata = {
+        name: DRIVE_FILE_NAME,
+        mimeType: 'application/json',
+        ...(storageMode === 'appDataFolder'
+          ? { parents: ['appDataFolder'] }
+          : { parents: [await this.ensureAppFolderId()] }),
+      };
+      const createRes = await this.apiFetch('https://www.googleapis.com/drive/v3/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(metadata),
+      });
+      const created = await createRes.json();
+      fileId = created.id;
+    }
+
+    const uploadRes = await this.apiFetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: cleanPayload,
+      }
+    );
+    const updated = await uploadRes.json();
+    return { fileId: updated.id || fileId, modifiedTime: updated.modifiedTime || new Date().toISOString() };
+  },
+
+  disconnect() {
+    const tokenToRevoke = this.accessToken;
+    this.accessToken = '';
+    this.tokenExpiresAt = 0;
+    if (tokenToRevoke && window.google?.accounts?.oauth2?.revoke) {
+      window.google.accounts.oauth2.revoke(tokenToRevoke, () => {});
+    }
+  },
+};
+
+/* ============================================================================
+5. MAIN APP COMPONENT
    ============================================================================ */
 
 export default function App() {
@@ -427,11 +615,14 @@ export default function App() {
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [privacyHide, setPrivacyHide] = useState(false);
 
-  const [driveConfig, setDriveConfig] = useState({
-    clientId: '',
+  const [driveConfig, setDriveConfig] = useState(() => ({
+    clientId: (typeof window !== 'undefined' && window.localStorage?.getItem(CLIENT_ID_STORAGE_KEY)) || '',
     storageMode: 'appDataFolder',
     connected: false,
-  });
+    userEmail: '',
+    fileId: null,
+    lastSyncedAt: null,
+  }));
 
   const theme = ACCENT_THEMES[data.preferences.accentColor] || ACCENT_THEMES.indigo;
   const isDark = data.preferences.theme === 'dark';
@@ -577,7 +768,6 @@ export default function App() {
   return (
     <div className={`${isDark ? 'dark' : ''} min-h-screen w-full`}>
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex transition-colors duration-200">
-        {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen">
           <div className="p-5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
@@ -623,7 +813,7 @@ export default function App() {
             }`}>
               {driveConfig.connected ? <Cloud className="w-3.5 h-3.5 shrink-0" /> : <CloudOff className="w-3.5 h-3.5 shrink-0" />}
               <span className="truncate font-medium">
-                {driveConfig.connected ? 'Drive Synced' : (data.isDemoMode ? 'Demo / Sandbox Mode' : 'Local Sandbox Mode')}
+                {driveConfig.connected ? (driveConfig.userEmail || 'Drive Connected') : (data.isDemoMode ? 'Demo / Sandbox Mode' : 'Local Sandbox Mode')}
               </span>
             </div>
             <div className="flex items-center justify-between px-2 pt-1">
@@ -652,7 +842,6 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Mobile Drawer Menu */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
@@ -690,7 +879,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
           <header className="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -705,7 +893,9 @@ export default function App() {
                   {navItems.find((n) => n.id === activeNav)?.label}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
-                  {data.isDemoMode
+                  {driveConfig.connected
+                    ? `Google Drive Synced (${driveConfig.userEmail || 'Connected'})`
+                    : data.isDemoMode
                     ? 'Demo Workspace (Sample Indian Data) • Go to Settings to clear or connect Google Drive'
                     : `FY ${data.preferences.financialYear === 'apr-mar' ? 'April–March' : 'Jan–Dec'} • ${cur}`}
                 </p>
@@ -781,7 +971,6 @@ export default function App() {
           </main>
         </div>
 
-        {/* Mobile Bottom Navigation */}
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around">
           {[
             { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
@@ -818,7 +1007,6 @@ export default function App() {
           })}
         </nav>
 
-        {/* Floating Quick Add Button on Desktop */}
         <button
           onClick={() => { setEditingTx(null); setShowQuickAdd(true); }}
           className={`hidden lg:flex fixed bottom-6 right-6 z-40 items-center gap-2 px-5 py-3.5 rounded-2xl shadow-xl font-semibold text-sm transition-transform hover:scale-105 active:scale-95 ${theme.primary}`}
@@ -892,7 +1080,7 @@ export default function App() {
 }
 
 /* ============================================================================
-5. SHARED UI PRIMITIVES
+6. SHARED UI PRIMITIVES & DASHBOARD
    ============================================================================ */
 
 function Card({ children, className = '' }) {
@@ -932,10 +1120,6 @@ function StatCard({ label, value, sub, icon: Icon, trend, tone = 'default' }) {
     </Card>
   );
 }
-
-/* ============================================================================
-6. MODULE 1: DASHBOARD
-   ============================================================================ */
 
 function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
   const catChartData = useMemo(() => {
@@ -1168,7 +1352,7 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
 }
 
 /* ============================================================================
-7. MODULE 2: TRANSACTIONS + NATURAL LANGUAGE QUICK ADD MODAL
+7. TRANSACTIONS & QUICK ADD MODAL
    ============================================================================ */
 
 function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplicate }) {
@@ -1585,7 +1769,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
 }
 
 /* ============================================================================
-8. MODULE 3: ACCOUNTS & BALANCE RECONCILIATION
+8. ACCOUNTS, CREDIT CARDS, INVESTMENTS, BUDGETS, RECURRING & LOANS
    ============================================================================ */
 
 function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify }) {
@@ -1738,10 +1922,6 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
   );
 }
 
-/* ============================================================================
-9. MODULE 4: CREDIT CARDS
-   ============================================================================ */
-
 function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
   const cards = data.accounts.filter((a) => a.type === 'credit_card' && !a.archived);
   const bankAccounts = data.accounts.filter((a) => (a.type === 'savings' || a.type === 'current') && !a.archived);
@@ -1852,10 +2032,6 @@ function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
   );
 }
 
-/* ============================================================================
-10. MODULE 5: INVESTMENTS (WITH + ADD INVESTMENT FORM)
-   ============================================================================ */
-
 function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
@@ -1906,15 +2082,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
         ...prev.investments,
       ],
     }));
-    setForm({
-      name: '',
-      type: 'mutual_fund',
-      purchaseDate: todayISO(),
-      investedStr: '',
-      currentStr: '',
-      unitsStr: '',
-      notes: '',
-    });
+    setForm({ name: '', type: 'mutual_fund', purchaseDate: todayISO(), investedStr: '', currentStr: '', unitsStr: '', notes: '' });
     setShowAdd(false);
     notify('Investment added to portfolio');
   };
@@ -1945,21 +2113,11 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
           <form onSubmit={handleAddInvestment} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
             <div>
               <label className="text-xs font-medium text-slate-500">Investment Name *</label>
-              <input
-                required
-                value={form.name}
-                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="e.g. Mirae Asset Large Cap"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Mirae Asset Large Cap" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Asset Type</label>
-              <select
-                value={form.type}
-                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              >
+              <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 <option value="mutual_fund">Mutual Fund</option>
                 <option value="stock">Stock / Equity</option>
                 <option value="etf">ETF</option>
@@ -1971,55 +2129,23 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Purchase Date</label>
-              <input
-                type="date"
-                value={form.purchaseDate}
-                onChange={(e) => setForm((p) => ({ ...p, purchaseDate: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="date" value={form.purchaseDate} onChange={(e) => setForm((p) => ({ ...p, purchaseDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Invested Amount *</label>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={form.investedStr}
-                onChange={(e) => setForm((p) => ({ ...p, investedStr: e.target.value }))}
-                placeholder="0.00"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" required value={form.investedStr} onChange={(e) => setForm((p) => ({ ...p, investedStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Current Value (defaults to invested)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.currentStr}
-                onChange={(e) => setForm((p) => ({ ...p, currentStr: e.target.value }))}
-                placeholder="Optional"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" value={form.currentStr} onChange={(e) => setForm((p) => ({ ...p, currentStr: e.target.value }))} placeholder="Optional" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Units / Qty</label>
-              <input
-                type="number"
-                step="any"
-                value={form.unitsStr}
-                onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))}
-                placeholder="0"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="0" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div className="sm:col-span-2">
               <label className="text-xs font-medium text-slate-500">Notes</label>
-              <input
-                value={form.notes}
-                onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                placeholder="Folio number, broker, or goal note"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Folio number, broker, or goal note" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
               Save Investment
@@ -2066,11 +2192,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
                         {gain >= 0 ? '+' : ''}{pct}%
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => handleDeleteInvestment(inv.id)}
-                          className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500"
-                          title="Delete Investment"
-                        >
+                        <button onClick={() => handleDeleteInvestment(inv.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500" title="Delete Investment">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
@@ -2103,10 +2225,6 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
     </div>
   );
 }
-
-/* ============================================================================
-11. MODULE 6: BUDGETS
-   ============================================================================ */
 
 function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
   const [catId, setCatId] = useState('cat_groceries');
@@ -2180,10 +2298,6 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
   );
 }
 
-/* ============================================================================
-12. MODULE 7: RECURRING TRANSACTIONS & SIPS (WITH + ADD RECURRING / SIP FORM)
-   ============================================================================ */
-
 function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
@@ -2210,11 +2324,7 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     e.preventDefault();
     const paise = toPaise(form.amountStr);
     if (!form.name.trim() || paise <= 0) return;
-    const defaultCat = form.type === 'investment'
-      ? 'cat_investment'
-      : form.type === 'loan_repayment'
-      ? 'cat_loan_principal'
-      : form.categoryId;
+    const defaultCat = form.type === 'investment' ? 'cat_investment' : form.type === 'loan_repayment' ? 'cat_loan_principal' : form.categoryId;
 
     setData((prev) => ({
       ...prev,
@@ -2235,15 +2345,7 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
         ...prev.recurring,
       ],
     }));
-    setForm({
-      name: '',
-      type: 'investment',
-      amountStr: '',
-      categoryId: 'cat_investment',
-      sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
-      frequency: 'monthly',
-      nextDueDate: todayISO(),
-    });
+    setForm({ name: '', type: 'investment', amountStr: '', categoryId: 'cat_investment', sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '', frequency: 'monthly', nextDueDate: todayISO() });
     setShowAdd(false);
     notify('Recurring / SIP schedule added');
   };
@@ -2270,10 +2372,7 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
   };
 
   const deleteRecurring = (id) => {
-    setData((prev) => ({
-      ...prev,
-      recurring: prev.recurring.filter((r) => r.id !== id),
-    }));
+    setData((prev) => ({ ...prev, recurring: prev.recurring.filter((r) => r.id !== id) }));
     notify('Recurring schedule removed', 'info');
   };
 
@@ -2296,21 +2395,11 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
           <form onSubmit={handleAddRecurring} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div>
               <label className="text-xs font-medium text-slate-500">Schedule Name *</label>
-              <input
-                required
-                value={form.name}
-                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="e.g. Parag Parikh Flexi Cap SIP"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Parag Parikh Flexi Cap SIP" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Transaction Type</label>
-              <select
-                value={form.type}
-                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              >
+              <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 <option value="investment">Investment / SIP</option>
                 <option value="expense">Expense / Bill</option>
                 <option value="loan_repayment">Loan EMI</option>
@@ -2319,23 +2408,11 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Amount *</label>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={form.amountStr}
-                onChange={(e) => setForm((p) => ({ ...p, amountStr: e.target.value }))}
-                placeholder="0.00"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" required value={form.amountStr} onChange={(e) => setForm((p) => ({ ...p, amountStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Frequency</label>
-              <select
-                value={form.frequency}
-                onChange={(e) => setForm((p) => ({ ...p, frequency: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              >
+              <select value={form.frequency} onChange={(e) => setForm((p) => ({ ...p, frequency: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
@@ -2345,27 +2422,16 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Source Account</label>
-              <select
-                value={form.sourceAccountId}
-                onChange={(e) => setForm((p) => ({ ...p, sourceAccountId: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              >
+              <select value={form.sourceAccountId} onChange={(e) => setForm((p) => ({ ...p, sourceAccountId: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 {data.accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Next Due Date</label>
-              <input
-                type="date"
-                value={form.nextDueDate}
-                onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="date" value={form.nextDueDate} onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div className="sm:col-span-2 flex justify-end">
-              <button type="submit" className={`px-5 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
-                Save Schedule
-              </button>
+              <button type="submit" className={`px-5 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>Save Schedule</button>
             </div>
           </form>
         </Card>
@@ -2386,22 +2452,14 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="text-lg font-bold">{fmt(r.amount)}</div>
-                  <button
-                    onClick={() => deleteRecurring(r.id)}
-                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400"
-                    title="Delete Schedule"
-                  >
+                  <button onClick={() => deleteRecurring(r.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400" title="Delete Schedule">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
               <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button onClick={() => confirmRecurring(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>
-                  Confirm & Record
-                </button>
-                <button onClick={() => skipRecurring(r)} className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">
-                  Skip
-                </button>
+                <button onClick={() => confirmRecurring(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Confirm & Record</button>
+                <button onClick={() => skipRecurring(r)} className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800">Skip</button>
               </div>
             </Card>
           );
@@ -2410,10 +2468,6 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     </div>
   );
 }
-
-/* ============================================================================
-13. MODULE 8: LOANS & LIABILITIES (WITH + ADD LOAN FORM)
-   ============================================================================ */
 
 function LoansView({ data, setData, fmt, theme, notify }) {
   const [showAdd, setShowAdd] = useState(false);
@@ -2456,26 +2510,13 @@ function LoansView({ data, setData, fmt, theme, notify }) {
         ...prev.loans,
       ],
     }));
-    setForm({
-      name: '',
-      type: 'personal',
-      principalStr: '',
-      outstandingStr: '',
-      interestRateStr: '',
-      emiStr: '',
-      nextDueDate: todayISO(),
-      notes: '',
-    });
+    setForm({ name: '', type: 'personal', principalStr: '', outstandingStr: '', interestRateStr: '', emiStr: '', nextDueDate: todayISO(), notes: '' });
     setShowAdd(false);
     notify('Loan / liability record added');
   };
 
   const handleDeleteLoan = (id) => {
-    setData((prev) => ({
-      ...prev,
-      lastModified: new Date().toISOString(),
-      loans: prev.loans.filter((l) => l.id !== id),
-    }));
+    setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), loans: prev.loans.filter((l) => l.id !== id) }));
     notify('Loan record removed', 'info');
   };
 
@@ -2496,21 +2537,11 @@ function LoansView({ data, setData, fmt, theme, notify }) {
           <form onSubmit={handleAddLoan} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
             <div>
               <label className="text-xs font-medium text-slate-500">Loan Name *</label>
-              <input
-                required
-                value={form.name}
-                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="e.g. Home Loan or Borrowed from Friend"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input required value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} placeholder="e.g. Home Loan or Borrowed from Friend" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Loan Type</label>
-              <select
-                value={form.type}
-                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              >
+              <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
                 <option value="home">Home Loan</option>
                 <option value="car">Car Loan</option>
                 <option value="personal">Personal Loan</option>
@@ -2520,61 +2551,25 @@ function LoansView({ data, setData, fmt, theme, notify }) {
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Original Principal *</label>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={form.principalStr}
-                onChange={(e) => setForm((p) => ({ ...p, principalStr: e.target.value }))}
-                placeholder="0.00"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" required value={form.principalStr} onChange={(e) => setForm((p) => ({ ...p, principalStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Outstanding Principal (defaults to original)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.outstandingStr}
-                onChange={(e) => setForm((p) => ({ ...p, outstandingStr: e.target.value }))}
-                placeholder="Optional"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" value={form.outstandingStr} onChange={(e) => setForm((p) => ({ ...p, outstandingStr: e.target.value }))} placeholder="Optional" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Interest Rate (% p.a.)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.interestRateStr}
-                onChange={(e) => setForm((p) => ({ ...p, interestRateStr: e.target.value }))}
-                placeholder="0.00"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" value={form.interestRateStr} onChange={(e) => setForm((p) => ({ ...p, interestRateStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Monthly EMI</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.emiStr}
-                onChange={(e) => setForm((p) => ({ ...p, emiStr: e.target.value }))}
-                placeholder="0.00"
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="number" step="0.01" value={form.emiStr} onChange={(e) => setForm((p) => ({ ...p, emiStr: e.target.value }))} placeholder="0.00" className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
             <div>
               <label className="text-xs font-medium text-slate-500">Next Due Date</label>
-              <input
-                type="date"
-                value={form.nextDueDate}
-                onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))}
-                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-              />
+              <input type="date" value={form.nextDueDate} onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             </div>
-            <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
-              Save Loan
-            </button>
+            <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>Save Loan</button>
           </form>
         </Card>
       )}
@@ -2599,11 +2594,7 @@ function LoansView({ data, setData, fmt, theme, notify }) {
                     <div className="text-xs text-slate-400">EMI</div>
                     <div className="font-bold">{fmt(loan.emi)}</div>
                   </div>
-                  <button
-                    onClick={() => handleDeleteLoan(loan.id)}
-                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400"
-                    title="Delete Loan"
-                  >
+                  <button onClick={() => handleDeleteLoan(loan.id)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400" title="Delete Loan">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -2628,7 +2619,7 @@ function LoansView({ data, setData, fmt, theme, notify }) {
 }
 
 /* ============================================================================
-14. MODULE 9: REPORTS & ANALYTICS
+9. REPORTS, NET WORTH, GOALS, SETTINGS & ONBOARDING
    ============================================================================ */
 
 function ReportsView({ data, financials, fmt }) {
@@ -2659,10 +2650,6 @@ function ReportsView({ data, financials, fmt }) {
     </div>
   );
 }
-
-/* ============================================================================
-15. MODULE 10: NET WORTH
-   ============================================================================ */
 
 function NetWorthView({ financials, fmt }) {
   const assets = [
@@ -2707,10 +2694,6 @@ function NetWorthView({ financials, fmt }) {
   );
 }
 
-/* ============================================================================
-16. MODULE 11: GOALS
-   ============================================================================ */
-
 function GoalsView({ data, fmt, theme }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2743,12 +2726,10 @@ function GoalsView({ data, fmt, theme }) {
   );
 }
 
-/* ============================================================================
-17. MODULE 12: SETTINGS, THEMING, BACKUPS & GOOGLE DRIVE SYNC
-   ============================================================================ */
-
 function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfig, onCreateBackup, onLoadDemo, onStartFresh }) {
   const [importError, setImportError] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [driveError, setDriveError] = useState('');
 
   const exportJSON = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -2781,6 +2762,90 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleConnectDrive = async () => {
+    setDriveError('');
+    setSyncing(true);
+    try {
+      if (!navigator.onLine) {
+        throw new Error('You appear to be offline. Reconnect to the internet and try again.');
+      }
+      const token = await googleDriveClient.requestAccessToken({
+        clientId: driveConfig.clientId,
+        storageMode: driveConfig.storageMode,
+        prompt: 'consent',
+      });
+      const email = await googleDriveClient.fetchUserEmail(token);
+      const remote = await googleDriveClient.loadWorkspace(driveConfig.storageMode);
+
+      if (remote?.workspace && remote.workspace.schemaVersion) {
+        onCreateBackup('Pre-Drive-Sync Safety Snapshot');
+        setData({ ...remote.workspace, isDemoMode: false });
+        setDriveConfig((p) => ({
+          ...p,
+          connected: true,
+          userEmail: email,
+          fileId: remote.fileId,
+          lastSyncedAt: remote.modifiedTime || new Date().toISOString(),
+        }));
+        notify(`Loaded your saved data from Google Drive (${email || 'Google Account'})`);
+      } else {
+        const saved = await googleDriveClient.saveWorkspace({ ...data, isDemoMode: false }, driveConfig.storageMode, null);
+        setDriveConfig((p) => ({
+          ...p,
+          connected: true,
+          userEmail: email,
+          fileId: saved.fileId,
+          lastSyncedAt: saved.modifiedTime,
+        }));
+        notify(`Connected & created Drive backup for ${email || 'Google Account'}`);
+      }
+
+      window.localStorage?.setItem(CLIENT_ID_STORAGE_KEY, driveConfig.clientId.trim());
+    } catch (err) {
+      setDriveError(err.message || 'Google Drive connection failed.');
+      notify(err.message || 'Google Drive connection failed.', 'error');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setDriveError('');
+    setSyncing(true);
+    try {
+      if (!navigator.onLine) {
+        throw new Error('Network offline: changes stay in your current session until you reconnect.');
+      }
+      if (!googleDriveClient.hasValidToken()) {
+        await googleDriveClient.requestAccessToken({
+          clientId: driveConfig.clientId,
+          storageMode: driveConfig.storageMode,
+          prompt: '',
+        });
+      }
+      const saved = await googleDriveClient.saveWorkspace({ ...data, isDemoMode: false }, driveConfig.storageMode, driveConfig.fileId || null);
+      setDriveConfig((p) => ({
+        ...p,
+        connected: true,
+        fileId: saved.fileId,
+        lastSyncedAt: saved.modifiedTime,
+      }));
+      notify('Synced latest financial data to Google Drive');
+    } catch (err) {
+      setDriveError(err.message || 'Sync failed.');
+      notify(err.message || 'Sync failed.', 'error');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleDisconnectDrive = () => {
+    googleDriveClient.disconnect();
+    setDriveConfig((p) => ({ ...p, connected: false, userEmail: '', fileId: null }));
+    setDriveError('');
+    notify('Disconnected Google Drive session', 'info');
   };
 
   return (
@@ -2840,12 +2905,16 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-base flex items-center gap-2"><FolderSync className="w-4 h-4" /> Google Drive Sync</h3>
-          <span className="text-xs px-2.5 py-1 rounded-full font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200">
-            Demo / Local Sandbox Mode
+          <span className={`text-xs px-2.5 py-1 rounded-full font-semibold ${
+            driveConfig.connected
+              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200'
+              : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200'
+          }`}>
+            {driveConfig.connected ? 'Connected to Google Drive' : 'Ready to Connect'}
           </span>
         </div>
         <p className="text-xs text-slate-500 leading-relaxed">
-          To enable live Google Drive storage where every user stores data privately in their own Drive, deploy this app over HTTPS and enter your Google Cloud OAuth 2.0 Web Client ID below.
+          Each user signs in with their own Google account and stores their own separate financial file in their own Google Drive—never shared with you or other users.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -2869,6 +2938,52 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
             </select>
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!driveConfig.connected ? (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handleConnectDrive}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary} disabled:opacity-50`}
+            >
+              <Cloud className="w-4 h-4" />
+              {syncing ? 'Connecting...' : 'Sign in & Connect Google Drive'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={handleSyncNow}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary} disabled:opacity-50`}
+              >
+                <FolderSync className="w-4 h-4" />
+                {syncing ? 'Syncing...' : 'Sync Now to Drive'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDisconnectDrive}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                Disconnect
+              </button>
+            </>
+          )}
+          {driveConfig.userEmail && (
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+              Signed in as {driveConfig.userEmail}
+            </span>
+          )}
+          {driveConfig.lastSyncedAt && (
+            <span className="text-[11px] text-slate-400">
+              Last synced: {new Date(driveConfig.lastSyncedAt).toLocaleString()}
+            </span>
+          )}
+        </div>
+        {driveError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{driveError}</p>
+        )}
       </Card>
 
       <Card className="p-5 space-y-4">
@@ -2912,10 +3027,6 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
     </div>
   );
 }
-
-/* ============================================================================
-18. GUIDED ONBOARDING WIZARD
-   ============================================================================ */
 
 function OnboardingWizard({ theme, onComplete, onLoadDemo }) {
   const [name, setName] = useState('');
