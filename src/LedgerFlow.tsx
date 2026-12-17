@@ -1,20 +1,19 @@
-import React, { useState, useMemo, useEffect, useCallback, createContext, useContext } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   LayoutDashboard, ArrowLeftRight, Landmark, CreditCard, TrendingUp,
   PiggyBank, Repeat, HandCoins, BarChart3, Wallet, Target, Settings,
-  Plus, Search, Filter, Download, Upload, Trash2, Edit3, Copy, Check,
-  X, AlertTriangle, ChevronRight, ChevronLeft, Moon, Sun, Sparkles,
-  RefreshCw, ShieldCheck, Cloud, CloudOff, Database, CheckCircle2,
-  Clock, ArrowUpRight, ArrowDownRight, Menu, HelpCircle, Calendar,
-  Scale, Eye, EyeOff, FolderSync, Info, Sliders, LogOut, RotateCcw
+  Plus, Search, Download, Upload, Trash2, Edit3, Copy,
+  X, AlertTriangle, Moon, Sun, Sparkles,
+  ShieldCheck, Cloud, CloudOff, Database, CheckCircle2,
+  Menu, Info, Sliders, LogOut, RotateCcw, Scale, Eye, EyeOff, FolderSync
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip,
-  PieChart, Pie, Cell, AreaChart, Area, CartesianGrid, Legend, LineChart, Line
+  PieChart, Pie, Cell, AreaChart, Area, CartesianGrid, Legend
 } from 'recharts';
 
 /* ============================================================================
-   1. DESIGN TOKENS, THEMES & CURRENCY UTILITIES (INTEGER PAISE/CENTS MATH)
+1. DESIGN TOKENS, THEMES & CURRENCY UTILITIES (INTEGER PAISE/CENTS MATH)
    ============================================================================ */
 
 const ACCENT_THEMES = {
@@ -23,40 +22,28 @@ const ACCENT_THEMES = {
     primary: 'bg-indigo-600 hover:bg-indigo-700 text-white',
     soft: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300',
     text: 'text-indigo-600 dark:text-indigo-400',
-    border: 'border-indigo-500',
-    ring: 'focus:ring-indigo-500',
     hex: '#4f46e5',
-    lightHex: '#818cf8',
   },
   emerald: {
     name: 'Emerald',
     primary: 'bg-emerald-600 hover:bg-emerald-700 text-white',
     soft: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300',
     text: 'text-emerald-600 dark:text-emerald-400',
-    border: 'border-emerald-500',
-    ring: 'focus:ring-emerald-500',
     hex: '#059669',
-    lightHex: '#34d399',
   },
   slate: {
     name: 'Slate',
     primary: 'bg-slate-800 hover:bg-slate-900 dark:bg-slate-200 dark:hover:bg-white dark:text-slate-900 text-white',
     soft: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
     text: 'text-slate-700 dark:text-slate-300',
-    border: 'border-slate-500',
-    ring: 'focus:ring-slate-500',
     hex: '#334155',
-    lightHex: '#94a3b8',
   },
   rose: {
     name: 'Rose',
     primary: 'bg-rose-600 hover:bg-rose-700 text-white',
     soft: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300',
     text: 'text-rose-600 dark:text-rose-400',
-    border: 'border-rose-500',
-    ring: 'focus:ring-rose-500',
     hex: '#e11d48',
-    lightHex: '#fb7185',
   },
 };
 
@@ -72,7 +59,6 @@ const CHART_COLORS = [
   '#8b5cf6', '#14b8a6', '#f97316', '#ec4899', '#64748b'
 ];
 
-// Integer paise/cents helpers to eliminate floating-point arithmetic errors
 const toPaise = (amount) => {
   const num = typeof amount === 'string' ? parseFloat(amount.replace(/[^0-9.-]/g, '')) : Number(amount);
   if (Number.isNaN(num)) return 0;
@@ -117,33 +103,27 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 /* ============================================================================
-   2. DEFAULT CATEGORIES, TYPES & REALISTIC INDIAN DEMO DATA (SCHEMA v1)
+2. DEFAULT CATEGORIES, TYPES & DEMO DATA (SCHEMA v1)
    ============================================================================ */
 
 const DEFAULT_CATEGORIES = [
-  // Essentials
   { id: 'cat_groceries', name: 'Groceries', group: 'Essentials', type: 'expense', color: '#059669' },
   { id: 'cat_rent', name: 'Rent', group: 'Essentials', type: 'expense', color: '#4f46e5' },
   { id: 'cat_utilities', name: 'Electricity & Bills', group: 'Essentials', type: 'expense', color: '#0ea5e9' },
   { id: 'cat_internet', name: 'Internet & Mobile', group: 'Essentials', type: 'expense', color: '#6366f1' },
   { id: 'cat_medical', name: 'Medical & Health', group: 'Essentials', type: 'expense', color: '#e11d48' },
-  // Lifestyle
   { id: 'cat_dining', name: 'Restaurants & Dining', group: 'Lifestyle', type: 'expense', color: '#f97316' },
   { id: 'cat_shopping', name: 'Shopping', group: 'Lifestyle', type: 'expense', color: '#ec4899' },
   { id: 'cat_entertainment', name: 'Entertainment', group: 'Lifestyle', type: 'expense', color: '#8b5cf6' },
   { id: 'cat_travel', name: 'Travel & Hotels', group: 'Lifestyle', type: 'expense', color: '#14b8a6' },
-  // Transport
   { id: 'cat_transport', name: 'Fuel & Transport', group: 'Transportation', type: 'expense', color: '#f59e0b' },
-  // Financial
   { id: 'cat_insurance', name: 'Insurance Premiums', group: 'Financial', type: 'expense', color: '#64748b' },
   { id: 'cat_interest', name: 'Loan Interest', group: 'Financial', type: 'expense', color: '#dc2626' },
   { id: 'cat_charges', name: 'Bank Charges & Taxes', group: 'Financial', type: 'expense', color: '#475569' },
-  // Income
   { id: 'cat_salary', name: 'Salary', group: 'Income', type: 'income', color: '#10b981' },
   { id: 'cat_freelance', name: 'Freelance & Bonus', group: 'Income', type: 'income', color: '#059669' },
   { id: 'cat_dividend', name: 'Interest & Dividends', group: 'Income', type: 'income', color: '#0ea5e9' },
   { id: 'cat_other_inc', name: 'Other Income', group: 'Income', type: 'income', color: '#6366f1' },
-  // System / Non-consumption
   { id: 'cat_transfer', name: 'Account Transfer', group: 'System', type: 'transfer', color: '#64748b' },
   { id: 'cat_cc_payment', name: 'Credit Card Settlement', group: 'System', type: 'cc_payment', color: '#475569' },
   { id: 'cat_investment', name: 'Investment / SIP', group: 'System', type: 'investment', color: '#059669' },
@@ -207,40 +187,14 @@ const createDemoWorkspace = () => {
     categories: [...DEFAULT_CATEGORIES],
     tags: ['Essential', 'Work', 'Family', 'Tax-Saving', 'SIP', 'Weekend'],
     accounts: [
-      {
-        id: 'acc_hdfc', name: 'HDFC Savings', type: 'savings', institution: 'HDFC Bank',
-        openingBalance: toPaise(145000), openingDate: ym(-3, 1), currency: 'INR',
-        notes: 'Primary salary account', archived: false
-      },
-      {
-        id: 'acc_sbi', name: 'SBI Savings', type: 'savings', institution: 'State Bank of India',
-        openingBalance: toPaise(85000), openingDate: ym(-3, 1), currency: 'INR',
-        notes: 'Emergency & backup savings', archived: false
-      },
-      {
-        id: 'acc_cash', name: 'Cash in Hand', type: 'cash', institution: 'Wallet',
-        openingBalance: toPaise(12000), openingDate: ym(-3, 1), currency: 'INR',
-        notes: 'Daily cash wallet', archived: false
-      },
-      {
-        id: 'acc_cc_regalia', name: 'HDFC Regalia Credit Card', type: 'credit_card', institution: 'HDFC Bank',
-        openingBalance: toPaise(18500), openingDate: ym(-3, 1), currency: 'INR',
-        creditLimit: toPaise(300000), billingCycleDay: 15, statementDate: 15, dueDateDay: 5,
-        notes: 'Primary rewards card', archived: false
-      },
-      {
-        id: 'acc_fd', name: 'ICICI Fixed Deposit', type: 'fixed_deposit', institution: 'ICICI Bank',
-        openingBalance: toPaise(250000), openingDate: ym(-6, 1), currency: 'INR',
-        notes: '7.1% p.a. 2-year FD', archived: false
-      },
-      {
-        id: 'acc_paytm', name: 'UPI Lite / Wallet', type: 'wallet', institution: 'Paytm',
-        openingBalance: toPaise(3500), openingDate: ym(-3, 1), currency: 'INR',
-        notes: 'Small daily payments', archived: false
-      },
+      { id: 'acc_hdfc', name: 'HDFC Savings', type: 'savings', institution: 'HDFC Bank', openingBalance: toPaise(145000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Primary salary account', archived: false },
+      { id: 'acc_sbi', name: 'SBI Savings', type: 'savings', institution: 'State Bank of India', openingBalance: toPaise(85000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Emergency & backup savings', archived: false },
+      { id: 'acc_cash', name: 'Cash in Hand', type: 'cash', institution: 'Wallet', openingBalance: toPaise(12000), openingDate: ym(-3, 1), currency: 'INR', notes: 'Daily cash wallet', archived: false },
+      { id: 'acc_cc_regalia', name: 'HDFC Regalia Credit Card', type: 'credit_card', institution: 'HDFC Bank', openingBalance: toPaise(18500), openingDate: ym(-3, 1), currency: 'INR', creditLimit: toPaise(300000), billingCycleDay: 15, statementDate: 15, dueDateDay: 5, notes: 'Primary rewards card', archived: false },
+      { id: 'acc_fd', name: 'ICICI Fixed Deposit', type: 'fixed_deposit', institution: 'ICICI Bank', openingBalance: toPaise(250000), openingDate: ym(-6, 1), currency: 'INR', notes: '7.1% p.a. 2-year FD', archived: false },
+      { id: 'acc_paytm', name: 'UPI Lite / Wallet', type: 'wallet', institution: 'Paytm', openingBalance: toPaise(3500), openingDate: ym(-3, 1), currency: 'INR', notes: 'Small daily payments', archived: false },
     ],
     transactions: [
-      // Month -2
       { id: 'tx_1', date: ym(-2, 1), type: 'income', amount: toPaise(115000), categoryId: 'cat_salary', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'NEFT/IMPS', merchant: 'TechCorp India Pvt Ltd', description: 'Monthly Salary', tags: ['Work'], notes: '' },
       { id: 'tx_2', date: ym(-2, 3), type: 'expense', amount: toPaise(26000), categoryId: 'cat_rent', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'UPI', merchant: 'Landlord', description: 'Apartment Rent', tags: ['Essential'], notes: '' },
       { id: 'tx_3', date: ym(-2, 5), type: 'investment', amount: toPaise(20000), categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'Auto-Debit', merchant: 'Zerodha Coin', description: 'Nifty 50 Index Fund SIP', tags: ['SIP', 'Tax-Saving'], notes: '' },
@@ -248,8 +202,6 @@ const createDemoWorkspace = () => {
       { id: 'tx_5', date: ym(-2, 12), type: 'expense', amount: toPaise(3400), categoryId: 'cat_dining', sourceAccountId: 'acc_cc_regalia', destAccountId: '', paymentMethod: 'Credit Card', merchant: 'Social / Swiggy', description: 'Weekend dinners', tags: ['Weekend'], notes: '' },
       { id: 'tx_6', date: ym(-2, 18), type: 'cc_payment', amount: toPaise(18500), categoryId: 'cat_cc_payment', sourceAccountId: 'acc_hdfc', destAccountId: 'acc_cc_regalia', paymentMethod: 'Net Banking', merchant: 'HDFC Credit Card Bill', description: 'Full statement settlement', tags: [], notes: '' },
       { id: 'tx_7', date: ym(-2, 22), type: 'transfer', amount: toPaise(15000), categoryId: 'cat_transfer', sourceAccountId: 'acc_hdfc', destAccountId: 'acc_sbi', paymentMethod: 'NEFT/IMPS', merchant: 'Self Transfer', description: 'Move to emergency fund', tags: [], notes: '' },
-
-      // Month -1
       { id: 'tx_8', date: ym(-1, 1), type: 'income', amount: toPaise(115000), categoryId: 'cat_salary', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'NEFT/IMPS', merchant: 'TechCorp India Pvt Ltd', description: 'Monthly Salary', tags: ['Work'], notes: '' },
       { id: 'tx_9', date: ym(-1, 3), type: 'expense', amount: toPaise(26000), categoryId: 'cat_rent', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'UPI', merchant: 'Landlord', description: 'Apartment Rent', tags: ['Essential'], notes: '' },
       { id: 'tx_10', date: ym(-1, 5), type: 'investment', amount: toPaise(20000), categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'Auto-Debit', merchant: 'Zerodha Coin', description: 'Nifty 50 Index Fund SIP', tags: ['SIP'], notes: '' },
@@ -259,8 +211,6 @@ const createDemoWorkspace = () => {
       { id: 'tx_14', date: ym(-1, 15), type: 'refund', amount: toPaise(1200), categoryId: 'cat_shopping', sourceAccountId: 'acc_cc_regalia', destAccountId: '', paymentMethod: 'Credit Card', merchant: 'Myntra Refund', description: 'Returned shirt', tags: [], notes: 'Reduces shopping expense' },
       { id: 'tx_15', date: ym(-1, 20), type: 'cc_payment', amount: toPaise(10200), categoryId: 'cat_cc_payment', sourceAccountId: 'acc_hdfc', destAccountId: 'acc_cc_regalia', paymentMethod: 'Net Banking', merchant: 'HDFC Credit Card Bill', description: 'Previous cycle bill paid', tags: [], notes: '' },
       { id: 'tx_16', date: ym(-1, 25), type: 'expense', amount: toPaise(2400), categoryId: 'cat_transport', sourceAccountId: 'acc_cash', destAccountId: '', paymentMethod: 'Cash', merchant: 'IndianOil Petrol', description: 'Fuel refill', tags: [], notes: '' },
-
-      // Current Month
       { id: 'tx_17', date: ym(0, 1), type: 'income', amount: toPaise(115000), categoryId: 'cat_salary', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'NEFT/IMPS', merchant: 'TechCorp India Pvt Ltd', description: 'Monthly Salary', tags: ['Work'], notes: '' },
       { id: 'tx_18', date: ym(0, 2), type: 'expense', amount: toPaise(26000), categoryId: 'cat_rent', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'UPI', merchant: 'Landlord', description: 'Apartment Rent', tags: ['Essential'], notes: '' },
       { id: 'tx_19', date: ym(0, 5), type: 'investment', amount: toPaise(20000), categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'Auto-Debit', merchant: 'Zerodha Coin', description: 'Nifty 50 Index Fund SIP', tags: ['SIP'], notes: '' },
@@ -282,10 +232,7 @@ const createDemoWorkspace = () => {
         id: 'loan_1', name: 'Car Loan (HDFC Auto)', type: 'car', principal: toPaise(600000),
         outstanding: toPaise(385000), interestRate: 8.75, emi: toPaise(12400),
         startDate: '2024-04-01', nextDueDate: ym(0, 20), notes: '5-year tenure',
-        repayments: [
-          { id: 'rep_1', date: ym(-1, 20), principalPaid: toPaise(9550), interestPaid: toPaise(2850) },
-          { id: 'rep_2', date: ym(-2, 20), principalPaid: toPaise(9480), interestPaid: toPaise(2920) },
-        ]
+        repayments: []
       }
     ],
     budgets: [
@@ -312,7 +259,7 @@ const createDemoWorkspace = () => {
 };
 
 /* ============================================================================
-   3. ACCOUNTING ENGINE (STRICT DOUBLE-ENTRY / LEDGER DERIVATIONS)
+3. ACCOUNTING ENGINE & NATURAL LANGUAGE PARSER
    ============================================================================ */
 
 function computeAccountBalances(accounts, transactions, upToDate = null) {
@@ -354,7 +301,6 @@ function computeAccountBalances(accounts, transactions, upToDate = null) {
         if (dst) balances[dst.id] += isDstLiability ? -amt : amt;
         break;
       case 'adjustment':
-        // signed delta stored in tx.signedAmount or positive/negative amount
         if (src) balances[src.id] += (tx.direction === 'debit' ? -amt : amt);
         break;
       default:
@@ -368,7 +314,7 @@ function getMonthKey(isoDate) {
   return isoDate ? isoDate.slice(0, 7) : '';
 }
 
-function parseNaturalLanguage(input, accounts, categories) {
+function parseNaturalLanguage(input, accounts) {
   const text = input.trim();
   const lower = text.toLowerCase();
   const result = {
@@ -380,19 +326,14 @@ function parseNaturalLanguage(input, accounts, categories) {
     sourceAccountId: '',
     destAccountId: '',
     paymentMethod: 'UPI',
-    merchant: '',
     description: text,
     ambiguousAccount: false,
     confidenceNote: '',
   };
 
-  // Amount extraction
   const amtMatch = text.match(/(?:₹|rs\.?|inr|\$)?\s*([\d,]+(?:\.\d{1,2})?)/i);
-  if (amtMatch) {
-    result.amount = toPaise(amtMatch[1]);
-  }
+  if (amtMatch) result.amount = toPaise(amtMatch[1]);
 
-  // Date extraction
   if (lower.includes('yesterday')) {
     const d = new Date();
     d.setDate(d.getDate() - 1);
@@ -401,7 +342,6 @@ function parseNaturalLanguage(input, accounts, categories) {
     result.date = todayISO();
   }
 
-  // Type detection
   if (/\b(transfer|transferred|moved|sent)\b/.test(lower) && lower.includes(' to ')) {
     result.type = 'transfer';
     result.categoryId = 'cat_transfer';
@@ -419,7 +359,6 @@ function parseNaturalLanguage(input, accounts, categories) {
     result.categoryId = 'cat_shopping';
   } else {
     result.type = 'expense';
-    // Match category by keyword
     if (/(dinner|lunch|breakfast|food|restaurant|swiggy|zomato|cafe|coffee)/.test(lower)) result.categoryId = 'cat_dining';
     else if (/(grocery|groceries|bigbasket|blinkit|dmart|vegetables|milk)/.test(lower)) result.categoryId = 'cat_groceries';
     else if (/(rent|landlord)/.test(lower)) result.categoryId = 'cat_rent';
@@ -432,25 +371,21 @@ function parseNaturalLanguage(input, accounts, categories) {
     else result.categoryId = 'cat_dining';
   }
 
-  // Account matching (never silently guess if ambiguous)
   const matchedAccounts = accounts.filter((a) => {
-    const aName = a.name.toLowerCase();
+    const tokens = a.name.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
     const inst = (a.institution || '').toLowerCase();
-    const tokens = aName.split(/\s+/).filter((w) => w.length >= 3);
     return tokens.some((tok) => lower.includes(tok)) || (inst.length >= 3 && lower.includes(inst));
   });
 
   if (result.type === 'transfer' && lower.includes('from') && lower.includes('to')) {
-    const parts = lower.split(' to ');
-    const fromPart = parts[0];
-    const toPart = parts[1];
+    const [fromPart, toPart] = lower.split(' to ');
     const src = accounts.find((a) => a.name.toLowerCase().split(/\s+/).some((w) => w.length >= 3 && fromPart.includes(w)));
     const dst = accounts.find((a) => a.name.toLowerCase().split(/\s+/).some((w) => w.length >= 3 && toPart.includes(w)));
     if (src) result.sourceAccountId = src.id;
     if (dst) result.destAccountId = dst.id;
     if (!src || !dst) {
       result.ambiguousAccount = true;
-      result.confidenceNote = 'Could not uniquely match both source and destination accounts. Please select them below.';
+      result.confidenceNote = 'Could not match both source and destination accounts. Please select them below.';
     }
   } else if (lower.includes('credit card')) {
     const cc = accounts.filter((a) => a.type === 'credit_card');
@@ -479,7 +414,7 @@ function parseNaturalLanguage(input, accounts, categories) {
 }
 
 /* ============================================================================
-   4. MAIN APP COMPONENT
+4. MAIN APP COMPONENT
    ============================================================================ */
 
 export default function App() {
@@ -492,15 +427,10 @@ export default function App() {
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [privacyHide, setPrivacyHide] = useState(false);
 
-  // Google Drive integration state (honest sandbox until Client ID provided)
   const [driveConfig, setDriveConfig] = useState({
     clientId: '',
-    storageMode: 'appDataFolder', // or 'dedicatedFolder'
+    storageMode: 'appDataFolder',
     connected: false,
-    userEmail: '',
-    lastSyncedAt: null,
-    syncStatus: 'sandbox', // 'sandbox' | 'syncing' | 'synced' | 'error'
-    errorMessage: '',
   });
 
   const theme = ACCENT_THEMES[data.preferences.accentColor] || ACCENT_THEMES.indigo;
@@ -519,13 +449,11 @@ export default function App() {
     return formatMoney(paise, cur, compact);
   }, [cur, privacyHide]);
 
-  // Derived account balances strictly from ledger
   const balances = useMemo(
     () => computeAccountBalances(data.accounts, data.transactions),
     [data.accounts, data.transactions]
   );
 
-  // Core financial summary calculations
   const financials = useMemo(() => {
     let cash = 0, bank = 0, wallets = 0, fixedDeposits = 0, ccOutstanding = 0;
     for (const acc of data.accounts) {
@@ -569,7 +497,6 @@ export default function App() {
     };
   }, [data.accounts, data.transactions, data.investments, data.loans, balances]);
 
-  // Save/update/delete helpers
   const saveTransaction = useCallback((tx) => {
     setData((prev) => {
       const exists = prev.transactions.some((t) => t.id === tx.id);
@@ -584,7 +511,7 @@ export default function App() {
   const deleteTransaction = useCallback((txId) => {
     setConfirmDialog({
       title: 'Delete Transaction?',
-      message: 'This will remove the transaction from your ledger and recalculate account balances. This action cannot be undone unless you restore from a backup.',
+      message: 'This will remove the transaction from your ledger and recalculate account balances.',
       confirmLabel: 'Delete',
       onConfirm: () => {
         setData((prev) => ({
@@ -625,7 +552,6 @@ export default function App() {
     { id: 'settings', label: 'Settings & Sync', icon: Settings },
   ];
 
-  // If onboarding is not complete, show Onboarding Wizard
   if (!data.preferences.onboardingComplete) {
     return (
       <div className={isDark ? 'dark' : ''}>
@@ -766,7 +692,6 @@ export default function App() {
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
-          {/* Top Header */}
           <header className="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -804,14 +729,13 @@ export default function App() {
             </div>
           </header>
 
-          {/* View Switcher */}
           <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
             {(() => {
               switch (activeNav) {
                 case 'dashboard':
-                  return <DashboardView data={data} financials={financials} balances={balances} fmt={fmt} theme={theme} cur={cur} onNavigate={setActiveNav} onQuickAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} />;
+                  return <DashboardView data={data} financials={financials} fmt={fmt} theme={theme} cur={cur} onNavigate={setActiveNav} />;
                 case 'transactions':
-                  return <TransactionsView data={data} fmt={fmt} theme={theme} cur={cur} onAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} onEdit={(tx) => { setEditingTx(tx); setShowQuickAdd(true); }} onDelete={deleteTransaction} onDuplicate={(tx) => saveTransaction({ ...tx, id: uid('tx'), date: todayISO(), description: `${tx.description} (Copy)` })} onImport={(txs) => { setData((p) => ({ ...p, transactions: [...txs, ...p.transactions] })); notify(`Imported ${txs.length} transactions`); }} />;
+                  return <TransactionsView data={data} fmt={fmt} theme={theme} onAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} onEdit={(tx) => { setEditingTx(tx); setShowQuickAdd(true); }} onDelete={deleteTransaction} onDuplicate={(tx) => saveTransaction({ ...tx, id: uid('tx'), date: todayISO(), description: `${tx.description} (Copy)` })} />;
                 case 'accounts':
                   return <AccountsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'cards':
@@ -823,13 +747,13 @@ export default function App() {
                 case 'recurring':
                   return <RecurringView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
                 case 'loans':
-                  return <LoansView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />;
+                  return <LoansView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />;
                 case 'reports':
-                  return <ReportsView data={data} financials={financials} fmt={fmt} theme={theme} cur={cur} notify={notify} />;
+                  return <ReportsView data={data} financials={financials} fmt={fmt} />;
                 case 'networth':
-                  return <NetWorthView data={data} financials={financials} balances={balances} fmt={fmt} theme={theme} cur={cur} />;
+                  return <NetWorthView financials={financials} fmt={fmt} />;
                 case 'goals':
-                  return <GoalsView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />;
+                  return <GoalsView data={data} fmt={fmt} theme={theme} />;
                 case 'settings':
                   return (
                     <SettingsView
@@ -894,7 +818,7 @@ export default function App() {
           })}
         </nav>
 
-        {/* Floating Quick Add Button on Desktop Bottom-Right */}
+        {/* Floating Quick Add Button on Desktop */}
         <button
           onClick={() => { setEditingTx(null); setShowQuickAdd(true); }}
           className={`hidden lg:flex fixed bottom-6 right-6 z-40 items-center gap-2 px-5 py-3.5 rounded-2xl shadow-xl font-semibold text-sm transition-transform hover:scale-105 active:scale-95 ${theme.primary}`}
@@ -903,7 +827,6 @@ export default function App() {
           Quick Add
         </button>
 
-        {/* Quick Add / Edit Transaction Modal with Natural Language Parser */}
         {showQuickAdd && (
           <QuickAddModal
             data={data}
@@ -919,7 +842,6 @@ export default function App() {
           />
         )}
 
-        {/* Confirmation Dialog (Replaces browser confirm()) */}
         {confirmDialog && (
           <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -950,9 +872,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Toast Notification */}
         {toast && (
-          <div className="fixed top-20 right-4 z-[70] animate-bounce-once">
+          <div className="fixed top-20 right-4 z-[70]">
             <div className={`flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium ${
               toast.type === 'error'
                 ? 'bg-rose-600 text-white border-rose-500'
@@ -971,7 +892,7 @@ export default function App() {
 }
 
 /* ============================================================================
-   5. SHARED UI PRIMITIVES
+5. SHARED UI PRIMITIVES
    ============================================================================ */
 
 function Card({ children, className = '' }) {
@@ -1013,11 +934,10 @@ function StatCard({ label, value, sub, icon: Icon, trend, tone = 'default' }) {
 }
 
 /* ============================================================================
-   6. MODULE 1: DASHBOARD
+6. MODULE 1: DASHBOARD
    ============================================================================ */
 
-function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate, onQuickAdd }) {
-  // Category-wise expenses for current month
+function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
   const catChartData = useMemo(() => {
     const map = {};
     for (const tx of data.transactions) {
@@ -1035,7 +955,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
       .sort((a, b) => b.value - a.value);
   }, [data.transactions, data.categories, financials.currentMonth]);
 
-  // Monthly Income vs Expense (last 3-6 months)
   const monthlyData = useMemo(() => {
     const months = {};
     for (const tx of data.transactions) {
@@ -1056,7 +975,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
       }));
   }, [data.transactions]);
 
-  // Net worth growth estimate from recent months
   const nwSeries = useMemo(() => {
     const base = fromPaise(financials.netWorth);
     return [
@@ -1074,7 +992,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
 
   return (
     <div className="space-y-6">
-      {/* Top KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard label="Net Worth" value={fmt(financials.netWorth)} sub="Assets minus Liabilities" icon={Wallet} tone={financials.netWorth >= 0 ? 'default' : 'negative'} />
         <StatCard label="Available Money" value={fmt(financials.availableMoney)} sub={`Cash ${fmt(financials.cash, true)} • Bank ${fmt(financials.bank, true)}`} icon={Landmark} />
@@ -1082,7 +999,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
         <StatCard label="Investments" value={fmt(financials.totalInvestments)} sub={`Cost: ${fmt(financials.totalInvestedCost, true)}`} icon={TrendingUp} tone="positive" />
       </div>
 
-      {/* Monthly Summary Strip */}
       <Card className="p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 className="font-bold text-sm sm:text-base">This Month Summary</h3>
@@ -1112,7 +1028,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
         </div>
       </Card>
 
-      {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         <Card className="p-4 sm:p-5 lg:col-span-2">
           <div className="flex items-center justify-between mb-4">
@@ -1172,7 +1087,6 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
         </Card>
       </div>
 
-      {/* Net Worth Trend & Upcoming / Budgets */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         <Card className="p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
@@ -1254,10 +1168,10 @@ function DashboardView({ data, financials, balances, fmt, theme, cur, onNavigate
 }
 
 /* ============================================================================
-   7. MODULE 2: TRANSACTIONS + NATURAL LANGUAGE QUICK ADD MODAL
+7. MODULE 2: TRANSACTIONS + NATURAL LANGUAGE QUICK ADD MODAL
    ============================================================================ */
 
-function TransactionsView({ data, fmt, theme, cur, onAdd, onEdit, onDelete, onDuplicate, onImport }) {
+function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplicate }) {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [accountFilter, setAccountFilter] = useState('all');
@@ -1463,7 +1377,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
 
   const handleParseNL = () => {
     if (!nlInput.trim()) return;
-    const parsed = parseNaturalLanguage(nlInput, data.accounts, data.categories);
+    const parsed = parseNaturalLanguage(nlInput, data.accounts);
     setForm((prev) => ({
       ...prev,
       type: parsed.type,
@@ -1533,7 +1447,6 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
             </div>
           )}
 
-          {/* Type Selector */}
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
             {[
               { id: 'expense', label: 'Expense' },
@@ -1672,7 +1585,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
 }
 
 /* ============================================================================
-   8. MODULE 3: ACCOUNTS & BALANCE RECONCILIATION
+8. MODULE 3: ACCOUNTS & BALANCE RECONCILIATION
    ============================================================================ */
 
 function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify }) {
@@ -1826,7 +1739,7 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, notify })
 }
 
 /* ============================================================================
-   9. MODULE 4: CREDIT CARDS
+9. MODULE 4: CREDIT CARDS
    ============================================================================ */
 
 function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
@@ -1940,18 +1853,29 @@ function CreditCardsView({ data, balances, fmt, theme, onSaveTx, notify }) {
 }
 
 /* ============================================================================
-   10. MODULE 5: INVESTMENTS
+10. MODULE 5: INVESTMENTS (WITH + ADD INVESTMENT FORM)
    ============================================================================ */
 
 function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
-  const invested = data.investments.reduce((s, i) => s + i.investedAmount, 0);
-  const current = data.investments.reduce((s, i) => s + i.currentValue, 0);
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    type: 'mutual_fund',
+    purchaseDate: todayISO(),
+    investedStr: '',
+    currentStr: '',
+    unitsStr: '',
+    notes: '',
+  });
+
+  const invested = data.investments.reduce((s, i) => s + (i.investedAmount || 0), 0);
+  const current = data.investments.reduce((s, i) => s + (i.currentValue || 0), 0);
   const returns = current - invested;
   const retPct = invested > 0 ? ((returns / invested) * 100).toFixed(1) : '0.0';
 
   const allocData = useMemo(() => {
     const map = {};
-    data.investments.forEach((i) => { map[i.type] = (map[i.type] || 0) + i.currentValue; });
+    data.investments.forEach((i) => { map[i.type] = (map[i.type] || 0) + (i.currentValue || 0); });
     return Object.entries(map).map(([k, v], idx) => ({
       name: k.replace('_', ' ').toUpperCase(),
       value: fromPaise(v),
@@ -1959,16 +1883,151 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
     }));
   }, [data.investments]);
 
-  const updateValuation = (id, newValStr) => {
+  const handleAddInvestment = (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    const invPaise = toPaise(form.investedStr);
+    const curPaise = form.currentStr.trim() !== '' ? toPaise(form.currentStr) : invPaise;
     setData((prev) => ({
       ...prev,
-      investments: prev.investments.map((i) => i.id === id ? { ...i, currentValue: toPaise(newValStr) } : i)
+      lastModified: new Date().toISOString(),
+      investments: [
+        {
+          id: uid('inv'),
+          name: form.name.trim(),
+          type: form.type,
+          purchaseDate: form.purchaseDate || todayISO(),
+          investedAmount: invPaise,
+          currentValue: curPaise,
+          units: parseFloat(form.unitsStr) || 0,
+          realisedReturns: 0,
+          notes: form.notes.trim(),
+        },
+        ...prev.investments,
+      ],
     }));
-    notify('Portfolio valuation updated');
+    setForm({
+      name: '',
+      type: 'mutual_fund',
+      purchaseDate: todayISO(),
+      investedStr: '',
+      currentStr: '',
+      unitsStr: '',
+      notes: '',
+    });
+    setShowAdd(false);
+    notify('Investment added to portfolio');
+  };
+
+  const handleDeleteInvestment = (id) => {
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      investments: prev.investments.filter((i) => i.id !== id),
+    }));
+    notify('Investment removed', 'info');
   };
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs sm:text-sm text-slate-500">Track holdings and current valuations separately from consumption expenses.</p>
+        <button
+          onClick={() => setShowAdd((s) => !s)}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold ${theme.primary}`}
+        >
+          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add Investment'}
+        </button>
+      </div>
+
+      {showAdd && (
+        <Card className="p-5">
+          <form onSubmit={handleAddInvestment} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
+            <div>
+              <label className="text-xs font-medium text-slate-500">Investment Name *</label>
+              <input
+                required
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="e.g. Mirae Asset Large Cap"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Asset Type</label>
+              <select
+                value={form.type}
+                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="mutual_fund">Mutual Fund</option>
+                <option value="stock">Stock / Equity</option>
+                <option value="etf">ETF</option>
+                <option value="fixed_deposit">Fixed Deposit</option>
+                <option value="bond">Bond / SGB</option>
+                <option value="gold">Gold</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Purchase Date</label>
+              <input
+                type="date"
+                value={form.purchaseDate}
+                onChange={(e) => setForm((p) => ({ ...p, purchaseDate: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Invested Amount *</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={form.investedStr}
+                onChange={(e) => setForm((p) => ({ ...p, investedStr: e.target.value }))}
+                placeholder="0.00"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Current Value (defaults to invested)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={form.currentStr}
+                onChange={(e) => setForm((p) => ({ ...p, currentStr: e.target.value }))}
+                placeholder="Optional"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Units / Qty</label>
+              <input
+                type="number"
+                step="any"
+                value={form.unitsStr}
+                onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))}
+                placeholder="0"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="text-xs font-medium text-slate-500">Notes</label>
+              <input
+                value={form.notes}
+                onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                placeholder="Folio number, broker, or goal note"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
+              Save Investment
+            </button>
+          </form>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard label="Total Invested" value={fmt(invested)} icon={PiggyBank} />
         <StatCard label="Current Value" value={fmt(current)} icon={TrendingUp} tone="positive" />
@@ -1986,22 +2045,34 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
                   <th className="py-3 px-4 text-right">Invested</th>
                   <th className="py-3 px-4 text-right">Current Value</th>
                   <th className="py-3 px-4 text-right">Return</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.investments.map((inv) => {
-                  const gain = inv.currentValue - inv.investedAmount;
+                {data.investments.length === 0 ? (
+                  <tr><td colSpan={5} className="py-10 text-center text-slate-400">No investments yet. Click "Add Investment" above.</td></tr>
+                ) : data.investments.map((inv) => {
+                  const gain = (inv.currentValue || 0) - (inv.investedAmount || 0);
                   const pct = inv.investedAmount > 0 ? ((gain / inv.investedAmount) * 100).toFixed(1) : '0.0';
                   return (
                     <tr key={inv.id}>
                       <td className="py-3 px-4">
                         <div className="font-semibold">{inv.name}</div>
-                        <div className="text-xs text-slate-400 capitalize">{inv.type.replace('_', ' ')} • {inv.units} units</div>
+                        <div className="text-xs text-slate-400 capitalize">{inv.type.replace('_', ' ')} • {inv.units || 0} units</div>
                       </td>
                       <td className="py-3 px-4 text-right">{fmt(inv.investedAmount)}</td>
                       <td className="py-3 px-4 text-right font-bold">{fmt(inv.currentValue)}</td>
                       <td className={`py-3 px-4 text-right font-semibold ${gain >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                         {gain >= 0 ? '+' : ''}{pct}%
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          onClick={() => handleDeleteInvestment(inv.id)}
+                          className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500"
+                          title="Delete Investment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -2014,14 +2085,18 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
         <Card className="p-4">
           <h3 className="font-bold text-sm mb-3">Asset Allocation</h3>
           <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={allocData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={72}>
-                  {allocData.map((a) => <Cell key={a.name} fill={a.color} />)}
-                </Pie>
-                <RechartsTooltip formatter={(v) => formatMoney(toPaise(v), cur)} />
-              </PieChart>
-            </ResponsiveContainer>
+            {allocData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">No allocation data</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie data={allocData} dataKey="value" nameKey="name" innerRadius={48} outerRadius={72}>
+                    {allocData.map((a) => <Cell key={a.name} fill={a.color} />)}
+                  </Pie>
+                  <RechartsTooltip formatter={(v) => formatMoney(toPaise(v), cur)} />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </Card>
       </div>
@@ -2030,7 +2105,7 @@ function InvestmentsView({ data, setData, fmt, theme, cur, notify }) {
 }
 
 /* ============================================================================
-   11. MODULE 6: BUDGETS
+11. MODULE 6: BUDGETS
    ============================================================================ */
 
 function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
@@ -2106,10 +2181,21 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
 }
 
 /* ============================================================================
-   12. MODULE 7: RECURRING TRANSACTIONS & SIPS (CONFIRMATION MODE)
+12. MODULE 7: RECURRING TRANSACTIONS & SIPS (WITH + ADD RECURRING / SIP FORM)
    ============================================================================ */
 
 function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    type: 'investment',
+    amountStr: '',
+    categoryId: 'cat_investment',
+    sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
+    frequency: 'monthly',
+    nextDueDate: todayISO(),
+  });
+
   const advanceDate = (iso, freq) => {
     const d = new Date(iso + 'T00:00:00');
     if (freq === 'monthly') d.setMonth(d.getMonth() + 1);
@@ -2118,6 +2204,48 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     else if (freq === 'weekly') d.setDate(d.getDate() + 7);
     else d.setDate(d.getDate() + 1);
     return d.toISOString().slice(0, 10);
+  };
+
+  const handleAddRecurring = (e) => {
+    e.preventDefault();
+    const paise = toPaise(form.amountStr);
+    if (!form.name.trim() || paise <= 0) return;
+    const defaultCat = form.type === 'investment'
+      ? 'cat_investment'
+      : form.type === 'loan_repayment'
+      ? 'cat_loan_principal'
+      : form.categoryId;
+
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      recurring: [
+        {
+          id: uid('rec'),
+          name: form.name.trim(),
+          type: form.type,
+          amount: paise,
+          categoryId: defaultCat,
+          sourceAccountId: form.sourceAccountId || prev.accounts[0]?.id || '',
+          frequency: form.frequency,
+          nextDueDate: form.nextDueDate || todayISO(),
+          mode: 'confirm',
+          active: true,
+        },
+        ...prev.recurring,
+      ],
+    }));
+    setForm({
+      name: '',
+      type: 'investment',
+      amountStr: '',
+      categoryId: 'cat_investment',
+      sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
+      frequency: 'monthly',
+      nextDueDate: todayISO(),
+    });
+    setShowAdd(false);
+    notify('Recurring / SIP schedule added');
   };
 
   const confirmRecurring = (rec) => {
@@ -2141,23 +2269,131 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     notify(`Skipped "${rec.name}" and scheduled next date`, 'info');
   };
 
+  const deleteRecurring = (id) => {
+    setData((prev) => ({
+      ...prev,
+      recurring: prev.recurring.filter((r) => r.id !== id),
+    }));
+    notify('Recurring schedule removed', 'info');
+  };
+
   return (
     <div className="space-y-4">
-      <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
-        <strong>Confirmation Mode Active:</strong> Scheduled SIPs and bills are never silently deducted. Review and confirm or skip each due item.
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 flex-1">
+          <strong>Confirmation Mode Active:</strong> Scheduled SIPs and bills are never silently deducted. Review and confirm or skip each due item.
+        </div>
+        <button
+          onClick={() => setShowAdd((s) => !s)}
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shrink-0 ${theme.primary}`}
+        >
+          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add SIP / Recurring'}
+        </button>
       </div>
+
+      {showAdd && (
+        <Card className="p-5">
+          <form onSubmit={handleAddRecurring} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="text-xs font-medium text-slate-500">Schedule Name *</label>
+              <input
+                required
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="e.g. Parag Parikh Flexi Cap SIP"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Transaction Type</label>
+              <select
+                value={form.type}
+                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="investment">Investment / SIP</option>
+                <option value="expense">Expense / Bill</option>
+                <option value="loan_repayment">Loan EMI</option>
+                <option value="income">Income</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Amount *</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={form.amountStr}
+                onChange={(e) => setForm((p) => ({ ...p, amountStr: e.target.value }))}
+                placeholder="0.00"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Frequency</label>
+              <select
+                value={form.frequency}
+                onChange={(e) => setForm((p) => ({ ...p, frequency: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="yearly">Yearly</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Source Account</label>
+              <select
+                value={form.sourceAccountId}
+                onChange={(e) => setForm((p) => ({ ...p, sourceAccountId: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                {data.accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Next Due Date</label>
+              <input
+                type="date"
+                value={form.nextDueDate}
+                onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2 flex justify-end">
+              <button type="submit" className={`px-5 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
+                Save Schedule
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {data.recurring.map((r) => {
+        {data.recurring.length === 0 ? (
+          <Card className="p-8 text-center text-slate-400 col-span-full">No recurring items or SIPs yet. Click "Add SIP / Recurring" above.</Card>
+        ) : data.recurring.map((r) => {
           const isDue = r.nextDueDate <= todayISO();
           return (
             <Card key={r.id} className={`p-5 space-y-3 ${isDue ? 'border-amber-400 dark:border-amber-700' : ''}`}>
-              <div className="flex justify-between items-start">
+              <div className="flex justify-between items-start gap-2">
                 <div>
                   <span className="text-[11px] uppercase font-semibold text-slate-400">{r.frequency} • {r.type.replace('_', ' ')}</span>
                   <h4 className="font-bold text-base">{r.name}</h4>
                   <p className="text-xs text-slate-500">Next Due: {formatDate(r.nextDueDate, data.preferences.dateFormat)}</p>
                 </div>
-                <div className="text-lg font-bold">{fmt(r.amount)}</div>
+                <div className="flex items-center gap-2">
+                  <div className="text-lg font-bold">{fmt(r.amount)}</div>
+                  <button
+                    onClick={() => deleteRecurring(r.id)}
+                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400"
+                    title="Delete Schedule"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <button onClick={() => confirmRecurring(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>
@@ -2176,28 +2412,200 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
 }
 
 /* ============================================================================
-   13. MODULE 8: LOANS & LIABILITIES
+13. MODULE 8: LOANS & LIABILITIES (WITH + ADD LOAN FORM)
    ============================================================================ */
 
-function LoansView({ data, setData, fmt, theme, onSaveTx, notify }) {
-  const totalOut = data.loans.reduce((s, l) => s + l.outstanding, 0);
+function LoansView({ data, setData, fmt, theme, notify }) {
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    type: 'personal',
+    principalStr: '',
+    outstandingStr: '',
+    interestRateStr: '',
+    emiStr: '',
+    nextDueDate: todayISO(),
+    notes: '',
+  });
+
+  const totalOut = data.loans.reduce((s, l) => s + (l.outstanding || 0), 0);
+
+  const handleAddLoan = (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    const origPaise = toPaise(form.principalStr);
+    const outPaise = form.outstandingStr.trim() !== '' ? toPaise(form.outstandingStr) : origPaise;
+
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      loans: [
+        {
+          id: uid('loan'),
+          name: form.name.trim(),
+          type: form.type,
+          principal: origPaise,
+          outstanding: outPaise,
+          interestRate: parseFloat(form.interestRateStr) || 0,
+          emi: toPaise(form.emiStr),
+          startDate: todayISO(),
+          nextDueDate: form.nextDueDate || todayISO(),
+          notes: form.notes.trim(),
+          repayments: [],
+        },
+        ...prev.loans,
+      ],
+    }));
+    setForm({
+      name: '',
+      type: 'personal',
+      principalStr: '',
+      outstandingStr: '',
+      interestRateStr: '',
+      emiStr: '',
+      nextDueDate: todayISO(),
+      notes: '',
+    });
+    setShowAdd(false);
+    notify('Loan / liability record added');
+  };
+
+  const handleDeleteLoan = (id) => {
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      loans: prev.loans.filter((l) => l.id !== id),
+    }));
+    notify('Loan record removed', 'info');
+  };
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs sm:text-sm text-slate-500">Track loans and borrowed amounts toward your total liabilities.</p>
+        <button
+          onClick={() => setShowAdd((s) => !s)}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold ${theme.primary}`}
+        >
+          <Plus className="w-4 h-4" /> {showAdd ? 'Close Form' : 'Add Loan'}
+        </button>
+      </div>
+
+      {showAdd && (
+        <Card className="p-5">
+          <form onSubmit={handleAddLoan} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="text-xs font-medium text-slate-500">Loan Name *</label>
+              <input
+                required
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                placeholder="e.g. Home Loan or Borrowed from Friend"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Loan Type</label>
+              <select
+                value={form.type}
+                onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="home">Home Loan</option>
+                <option value="car">Car Loan</option>
+                <option value="personal">Personal Loan</option>
+                <option value="education">Education Loan</option>
+                <option value="borrowed">Borrowed from Others</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Original Principal *</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={form.principalStr}
+                onChange={(e) => setForm((p) => ({ ...p, principalStr: e.target.value }))}
+                placeholder="0.00"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Outstanding Principal (defaults to original)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={form.outstandingStr}
+                onChange={(e) => setForm((p) => ({ ...p, outstandingStr: e.target.value }))}
+                placeholder="Optional"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Interest Rate (% p.a.)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={form.interestRateStr}
+                onChange={(e) => setForm((p) => ({ ...p, interestRateStr: e.target.value }))}
+                placeholder="0.00"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Monthly EMI</label>
+              <input
+                type="number"
+                step="0.01"
+                value={form.emiStr}
+                onChange={(e) => setForm((p) => ({ ...p, emiStr: e.target.value }))}
+                placeholder="0.00"
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-500">Next Due Date</label>
+              <input
+                type="date"
+                value={form.nextDueDate}
+                onChange={(e) => setForm((p) => ({ ...p, nextDueDate: e.target.value }))}
+                className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <button type="submit" className={`px-4 py-2.5 rounded-xl text-sm font-semibold ${theme.primary}`}>
+              Save Loan
+            </button>
+          </form>
+        </Card>
+      )}
+
       <StatCard label="Total Loan Principal Outstanding" value={fmt(totalOut)} icon={HandCoins} tone={totalOut > 0 ? 'negative' : 'positive'} />
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {data.loans.map((loan) => {
-          const paid = loan.principal - loan.outstanding;
-          const pct = loan.principal > 0 ? Math.round((paid / loan.principal) * 100) : 0;
+        {data.loans.length === 0 ? (
+          <Card className="p-8 text-center text-slate-400 col-span-full">No loans recorded yet. Click "Add Loan" above.</Card>
+        ) : data.loans.map((loan) => {
+          const paid = Math.max(0, (loan.principal || 0) - (loan.outstanding || 0));
+          const pct = loan.principal > 0 ? Math.min(100, Math.round((paid / loan.principal) * 100)) : 0;
           return (
             <Card key={loan.id} className="p-5 space-y-3">
-              <div className="flex justify-between">
+              <div className="flex justify-between items-start gap-2">
                 <div>
-                  <span className="text-xs uppercase text-slate-400 font-semibold">{loan.type} loan • {loan.interestRate}% p.a.</span>
+                  <span className="text-xs uppercase text-slate-400 font-semibold">{loan.type} loan • {loan.interestRate || 0}% p.a.</span>
                   <h4 className="font-bold text-lg">{loan.name}</h4>
                 </div>
-                <div className="text-right">
-                  <div className="text-xs text-slate-400">EMI</div>
-                  <div className="font-bold">{fmt(loan.emi)}</div>
+                <div className="flex items-center gap-2">
+                  <div className="text-right">
+                    <div className="text-xs text-slate-400">EMI</div>
+                    <div className="font-bold">{fmt(loan.emi)}</div>
+                  </div>
+                  <button
+                    onClick={() => handleDeleteLoan(loan.id)}
+                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-400"
+                    title="Delete Loan"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3 text-sm">
@@ -2220,10 +2628,10 @@ function LoansView({ data, setData, fmt, theme, onSaveTx, notify }) {
 }
 
 /* ============================================================================
-   14. MODULE 9: REPORTS & ANALYTICS
+14. MODULE 9: REPORTS & ANALYTICS
    ============================================================================ */
 
-function ReportsView({ data, financials, fmt, theme, cur }) {
+function ReportsView({ data, financials, fmt }) {
   const avgDailySpend = useMemo(() => {
     const day = Math.max(1, new Date().getDate());
     return Math.round(financials.mExpense / day);
@@ -2253,10 +2661,10 @@ function ReportsView({ data, financials, fmt, theme, cur }) {
 }
 
 /* ============================================================================
-   15. MODULE 10: NET WORTH
+15. MODULE 10: NET WORTH
    ============================================================================ */
 
-function NetWorthView({ data, financials, balances, fmt, theme }) {
+function NetWorthView({ financials, fmt }) {
   const assets = [
     { label: 'Cash in Hand', value: financials.cash },
     { label: 'Bank Accounts', value: financials.bank },
@@ -2300,10 +2708,10 @@ function NetWorthView({ data, financials, balances, fmt, theme }) {
 }
 
 /* ============================================================================
-   16. MODULE 11: GOALS
+16. MODULE 11: GOALS
    ============================================================================ */
 
-function GoalsView({ data, setData, fmt, theme, notify }) {
+function GoalsView({ data, fmt, theme }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       {data.goals.map((g) => {
@@ -2336,7 +2744,7 @@ function GoalsView({ data, setData, fmt, theme, notify }) {
 }
 
 /* ============================================================================
-   17. MODULE 12: SETTINGS, THEMING, BACKUPS & GOOGLE DRIVE SYNC
+17. MODULE 12: SETTINGS, THEMING, BACKUPS & GOOGLE DRIVE SYNC
    ============================================================================ */
 
 function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfig, onCreateBackup, onLoadDemo, onStartFresh }) {
@@ -2359,7 +2767,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(reader.result);
+        const parsed = JSON.parse(String(reader.result));
         if (!parsed.schemaVersion || !Array.isArray(parsed.accounts) || !Array.isArray(parsed.transactions)) {
           setImportError('Invalid LedgerFlow backup file format.');
           return;
@@ -2368,7 +2776,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
         setData(parsed);
         setImportError('');
         notify('Data imported successfully!');
-      } catch (err) {
+      } catch {
         setImportError('Failed to parse JSON file.');
       }
     };
@@ -2377,7 +2785,6 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
 
   return (
     <div className="space-y-6 max-w-4xl">
-      {/* Personalisation */}
       <Card className="p-5 space-y-4">
         <h3 className="font-bold text-base flex items-center gap-2"><Sliders className="w-4 h-4" /> Personalisation & Theme</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2430,7 +2837,6 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
         </div>
       </Card>
 
-      {/* Google Drive Integration */}
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-base flex items-center gap-2"><FolderSync className="w-4 h-4" /> Google Drive Sync</h3>
@@ -2439,7 +2845,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
           </span>
         </div>
         <p className="text-xs text-slate-500 leading-relaxed">
-          To enable live Google Drive storage where every user stores data privately in their own Drive, deploy this app over HTTPS and enter your Google Cloud OAuth 2.0 Web Client ID below. Until configured, live OAuth is honestly disabled and your data stays in this sandbox session (exportable via JSON below).
+          To enable live Google Drive storage where every user stores data privately in their own Drive, deploy this app over HTTPS and enter your Google Cloud OAuth 2.0 Web Client ID below.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -2465,7 +2871,6 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
         </div>
       </Card>
 
-      {/* Data Management & Backups */}
       <Card className="p-5 space-y-4">
         <h3 className="font-bold text-base flex items-center gap-2"><Database className="w-4 h-4" /> Data Portability, Backups & Demo Mode</h3>
         <div className="flex flex-wrap gap-2">
@@ -2509,7 +2914,7 @@ function SettingsView({ data, setData, theme, notify, driveConfig, setDriveConfi
 }
 
 /* ============================================================================
-   18. GUIDED ONBOARDING WIZARD
+18. GUIDED ONBOARDING WIZARD
    ============================================================================ */
 
 function OnboardingWizard({ theme, onComplete, onLoadDemo }) {
