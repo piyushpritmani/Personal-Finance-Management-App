@@ -236,7 +236,7 @@ const createDemoWorkspace = () => {
     isDemoMode: true,
     lastModified: new Date().toISOString(),
     preferences: {
-      displayName: 'Aarav Sharma',
+      displayName: 'Piyushhii',
       country: 'India',
       currency: 'INR',
       financialYear: 'apr-mar',
