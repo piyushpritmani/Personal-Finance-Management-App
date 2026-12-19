@@ -1575,15 +1575,43 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
               <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="Units" className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             )}
             {!editingInv && form.type !== 'fixed_deposit' && (
-              <label className="flex items-center gap-2 text-xs font-medium col-span-2">
-                <input type="checkbox" checked={form.createLinkedSip} onChange={(e) => setForm((p) => ({ ...p, createLinkedSip: e.target.checked }))} />
-                <span>Create linked monthly SIP (Day {form.sipDayOfMonth})</span>
-              </label>
-            )}
-            <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>{editingInv ? 'Update' : 'Save'}</button>
-          </form>
-        </Card>
-      )}
+  <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 space-y-2">
+    <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+      <input
+        type="checkbox"
+        checked={form.createLinkedSip}
+        onChange={(e) => setForm((p) => ({ ...p, createLinkedSip: e.target.checked }))}
+      />
+      <span>Link a recurring monthly SIP to this investment</span>
+    </label>
+    {form.createLinkedSip && (
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+        <div>
+          <label className="text-[11px] text-slate-500">Monthly SIP Amount</label>
+          <input
+            type="number"
+            step="0.01"
+            value={form.sipAmountStr}
+            onChange={(e) => setForm((p) => ({ ...p, sipAmountStr: e.target.value }))}
+            placeholder={form.investedStr || '5000'}
+            className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+          />
+        </div>
+        <div>
+          <label className="text-[11px] text-slate-500">SIP Day of Month (1–31)</label>
+          <input
+            type="number"
+            min="1"
+            max="31"
+            value={form.sipDayOfMonth}
+            onChange={(e) => setForm((p) => ({ ...p, sipDayOfMonth: e.target.value }))}
+            className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+          />
+        </div>
+      </div>
+    )}
+  </div>
+)}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard label="Total Invested" value={fmt(invested)} icon={PiggyBank} />
