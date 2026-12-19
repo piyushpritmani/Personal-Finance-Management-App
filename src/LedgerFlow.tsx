@@ -1574,7 +1574,7 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
             ) : (
               <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="Units" className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             )}
-            {!editingInv && form.type !== 'fixed_deposit' && (
+{!editingInv && form.type !== 'fixed_deposit' && (
   <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 space-y-2">
     <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
       <input
@@ -1612,7 +1612,6 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
     )}
   </div>
 )}
-
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard label="Total Invested" value={fmt(invested)} icon={PiggyBank} />
         <StatCard label="Current Value" value={fmt(current)} icon={TrendingUp} tone="positive" />
