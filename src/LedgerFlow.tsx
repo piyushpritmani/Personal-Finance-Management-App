@@ -1978,6 +1978,26 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
       recurring: prev.recurring.map((r) => (r.id === rec.id ? { ...r, nextDueDate: nextDate } : r)),
     }));
   };
+  const skipItem = (rec) => {
+    const nextDate = computeNextDueDate(rec.nextDueDate, rec.frequency, rec.dayOfMonth);
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      recurring: prev.recurring.map((x) =>
+        x.id === rec.id ? { ...x, nextDueDate: nextDate, active: true } : x
+      ),
+    }));
+    notify(`Skipped ${rec.name} -> next due ${formatDate(nextDate, data.preferences.dateFormat)}`, 'info');
+  };
+
+  const deleteRecurringItem = (recId) => {
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      recurring: prev.recurring.filter((x) => x.id !== recId),
+    }));
+    notify('Recurring alert removed', 'info');
+  };
 
   return (
     <div className="space-y-5">
@@ -2019,10 +2039,28 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {dueItems.map((r) => (
             <Card key={r.id} className="p-4 space-y-3 border-amber-400">
-              <div className="flex justify-between"><div><div className="font-bold">{r.name}</div><div className="text-xs text-slate-500">Due {formatDate(r.nextDueDate, data.preferences.dateFormat)}</div></div><div className="font-bold">{fmt(r.amount)}</div></div>
+              <div className="flex justify-between items-start gap-2">
+                <div>
+                  <div className="font-bold">{r.name}</div>
+                  <div className="text-xs text-slate-500">
+                    Due {formatDate(r.nextDueDate, data.preferences.dateFormat)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold">{fmt(r.amount)}</span>
+                  <button
+                    type="button"
+                    onClick={() => deleteRecurringItem(r.id)}
+                    className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500"
+                    title="Delete alert"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <button onClick={() => confirmItem(r)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Confirm & Record</button>
-                <button onClick={() => setData((p) => ({ ...p, recurring: p.recurring.map((x) => x.id === r.id ? { ...x, nextDueDate: computeNextDueDate(x.nextDueDate, x.frequency, x.dayOfMonth) } : x) }))} className="px-3 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800">Skip</button>
+                <button onClick={() => skipItem(r)} className="px-3 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800">Skip</button>
               </div>
             </Card>
           ))}
@@ -2180,6 +2218,27 @@ function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveC
     const a = document.createElement('a'); a.href = url; a.download = `ledgerflow_backup_v${data.schemaVersion}_${todayISO()}.json`; a.click();
     URL.revokeObjectURL(url);
   };
+  const importJSON = (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result));
+      if (!parsed.schemaVersion || !Array.isArray(parsed.accounts) || !Array.isArray(parsed.transactions)) {
+        notify('Invalid LedgerFlow JSON file.', 'error');
+        return;
+      }
+      onCreateBackup('Pre-Import Backup');
+      setData({ ...parsed, receivables: parsed.receivables || [], isDemoMode: false });
+      notify('Imported JSON workspace');
+    } catch {
+      notify('Could not parse JSON file.', 'error');
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+  };
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -2223,6 +2282,10 @@ function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveC
       </Card>
       <Card className="p-5 flex flex-wrap gap-2">
         <button onClick={exportJSON} className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}><Download className="w-4 h-4 inline mr-1" />Export JSON</button>
+        <label className="px-4 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800 cursor-pointer">
+          Import JSON
+          <input type="file" accept=".json" onChange={importJSON} className="hidden" />
+        </label>
         <button onClick={() => { onCreateBackup('Manual Snapshot'); notify('Snapshot saved'); }} className="px-4 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800"><ShieldCheck className="w-4 h-4 inline mr-1" />Save Snapshot</button>
         <button onClick={onLoadDemo} className="px-4 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800"><RotateCcw className="w-4 h-4 inline mr-1" />Load Demo</button>
         <button onClick={onStartFresh} className="px-4 py-2 rounded-xl text-xs bg-rose-50 text-rose-600"><LogOut className="w-4 h-4 inline mr-1" />Opening Screen</button>
