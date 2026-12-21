@@ -5,7 +5,8 @@ import {
   Plus, Search, Download, Upload, Trash2, Edit3, Copy,
   X, AlertTriangle, Moon, Sun, Sparkles,
   ShieldCheck, Cloud, CloudOff, Database, CheckCircle2,
-  Menu, Info, Sliders, LogOut, RotateCcw, Scale, Eye, EyeOff, FolderSync, WifiOff, Tag
+  Menu, Info, Sliders, LogOut, RotateCcw, Scale, Eye, EyeOff, FolderSync,
+  WifiOff, Tag, Users, Check
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip,
@@ -120,8 +121,7 @@ function addMonthsToISO(startISO, monthsToAdd) {
   const month = ((targetMonthIndex % 12) + 12) % 12;
   const maxDayInMonth = new Date(year, month + 1, 0).getDate();
   const clampedDay = Math.min(base.getDate(), maxDayInMonth);
-  const out = new Date(year, month, clampedDay);
-  return out.toISOString().slice(0, 10);
+  return new Date(year, month, clampedDay).toISOString().slice(0, 10);
 }
 
 function computeNextDueDate(currentDueISO, frequency, dayOfMonth = null) {
@@ -134,7 +134,6 @@ function computeNextDueDate(currentDueISO, frequency, dayOfMonth = null) {
     base.setDate(base.getDate() + 7);
     return base.toISOString().slice(0, 10);
   }
-
   let stepMonths = 1;
   if (frequency === 'quarterly') stepMonths = 3;
   else if (frequency === 'half_yearly') stepMonths = 6;
@@ -218,6 +217,7 @@ const createEmptyWorkspace = (prefs = {}) => ({
   loans: [],
   budgets: [],
   recurring: [],
+  receivables: [],
   goals: [],
   backups: [],
 });
@@ -235,7 +235,7 @@ const createDemoWorkspace = () => {
     isDemoMode: true,
     lastModified: new Date().toISOString(),
     preferences: {
-      displayName: 'Piyushhii',
+      displayName: 'Aarav Sharma',
       country: 'India',
       currency: 'INR',
       financialYear: 'apr-mar',
@@ -268,6 +268,7 @@ const createDemoWorkspace = () => {
       { id: 'tx_17', date: ym(0, 1), type: 'income', amount: toPaise(115000), categoryId: 'cat_salary', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'NEFT/IMPS', merchant: 'TechCorp India Pvt Ltd', description: 'Monthly Salary', tags: ['Work'], notes: '' },
       { id: 'tx_18', date: ym(0, 2), type: 'expense', amount: toPaise(26000), categoryId: 'cat_rent', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'UPI', merchant: 'Landlord', description: 'Apartment Rent', tags: ['Essential'], notes: '' },
       { id: 'tx_19', date: ym(0, 5), type: 'investment', amount: toPaise(20000), categoryId: 'cat_investment', sourceAccountId: 'acc_hdfc', destAccountId: '', paymentMethod: 'Auto-Debit', merchant: 'Zerodha Coin', description: 'Nifty 50 Index Fund SIP', tags: ['SIP'], notes: '' },
+      { id: 'tx_20', date: ym(0, 10), type: 'expense', amount: toPaise(4000), categoryId: 'cat_dining', sourceAccountId: 'acc_cc_regalia', destAccountId: '', paymentMethod: 'Credit Card', merchant: 'Toit Brewpub', description: 'Group dinner (split with Rohan)', tags: ['Split'], notes: '' },
     ],
     investments: [
       { id: 'inv_1', name: 'Nifty 50 Index Fund (Direct)', type: 'mutual_fund', purchaseDate: '2024-01-05', investedAmount: toPaise(320000), currentValue: toPaise(388500), units: 1620.4, realisedReturns: 0, notes: 'Core wealth creation SIP' },
@@ -296,6 +297,23 @@ const createDemoWorkspace = () => {
         id: 'rec_2', name: 'Car Loan EMI', type: 'loan_repayment', amount: toPaise(12400),
         categoryId: 'cat_loan_principal', sourceAccountId: 'acc_hdfc', linkedLoanId: 'loan_1',
         frequency: 'monthly', dayOfMonth: 20, nextDueDate: ym(0, 20), mode: 'confirm', active: true
+      },
+    ],
+    receivables: [
+      {
+        id: 'rcv_1',
+        personName: 'Rohan Mehta',
+        title: 'Group dinner (split with Rohan)',
+        categoryId: 'cat_dining',
+        sourceAccountId: 'acc_cc_regalia',
+        sourceWasCreditCard: true,
+        date: ym(0, 10),
+        originalAmount: toPaise(2000),
+        receivedAmount: 0,
+        status: 'pending', // 'pending' | 'partial' | 'settled' | 'friendship_tax'
+        receivedAccountId: '',
+        settledDate: '',
+        notes: 'Paid full ₹4,000 on HDFC Regalia CC',
       },
     ],
     goals: [
@@ -357,6 +375,28 @@ function computeAccountBalances(accounts, transactions, upToDate = null) {
   return balances;
 }
 
+/* Pending/partial receivables reduce net consumption expense for a month (or category) */
+function computeNetExpense(transactions, receivables, monthKey = null, categoryId = null) {
+  let grossExpense = 0;
+  for (const tx of transactions) {
+    if (monthKey && getMonthKey(tx.date) !== monthKey) continue;
+    if (categoryId && tx.categoryId !== categoryId) continue;
+    if (tx.type === 'expense') grossExpense += tx.amount || 0;
+    else if (tx.type === 'refund') grossExpense -= tx.amount || 0;
+  }
+
+  let receivableOffset = 0;
+  for (const r of (receivables || [])) {
+    if (monthKey && getMonthKey(r.date) !== monthKey) continue;
+    if (categoryId && r.categoryId !== categoryId) continue;
+    if (r.status === 'friendship_tax') continue; // Absorbed back into personal expense
+    const remaining = Math.max(0, (r.originalAmount || 0) - (r.receivedAmount || 0));
+    receivableOffset += remaining;
+  }
+
+  return Math.max(0, grossExpense - receivableOffset);
+}
+
 function parseNaturalLanguage(input, accounts) {
   const text = input.trim();
   const lower = text.toLowerCase();
@@ -370,8 +410,6 @@ function parseNaturalLanguage(input, accounts) {
     destAccountId: '',
     paymentMethod: 'UPI',
     description: text,
-    ambiguousAccount: false,
-    confidenceNote: '',
   };
 
   const amtMatch = text.match(/(?:₹|rs\.?|inr|\$)?\s*([\d,]+(?:\.\d{1,2})?)/i);
@@ -401,14 +439,7 @@ function parseNaturalLanguage(input, accounts) {
     const tokens = a.name.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
     return tokens.some((tok) => lower.includes(tok));
   });
-
-  if (matchedAccounts.length === 1) {
-    result.sourceAccountId = matchedAccounts[0].id;
-  } else {
-    result.ambiguousAccount = true;
-    result.confidenceNote = 'Please confirm the account below before saving.';
-  }
-
+  if (matchedAccounts.length === 1) result.sourceAccountId = matchedAccounts[0].id;
   return result;
 }
 
@@ -457,7 +488,6 @@ const googleDriveClient = {
         },
         error_callback: (err) => reject(new Error(err?.message || 'Could not start Google OAuth popup.')),
       });
-
       this.tokenClient.requestAccessToken({ prompt });
     });
   },
@@ -487,9 +517,7 @@ const googleDriveClient = {
       err.code = 'AUTH_ERROR';
       throw err;
     }
-    if (!res.ok) {
-      throw new Error(`Google Drive API error (${res.status})`);
-    }
+    if (!res.ok) throw new Error(`Google Drive API error (${res.status})`);
     return res;
   },
 
@@ -498,7 +526,6 @@ const googleDriveClient = {
     const searchRes = await this.apiFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
     const searchJson = await searchRes.json();
     if (searchJson.files?.[0]?.id) return searchJson.files[0].id;
-
     const createRes = await this.apiFetch('https://www.googleapis.com/drive/v3/files', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -533,28 +560,20 @@ const googleDriveClient = {
   async saveWorkspace(workspace, storageMode, existingFileId = null) {
     const cleanPayload = JSON.stringify({ ...workspace, lastModified: new Date().toISOString() }, null, 2);
     let fileId = existingFileId || (await this.findDataFile(storageMode))?.id || null;
-
     if (!fileId) {
       const metadata = {
         name: DRIVE_FILE_NAME,
         mimeType: 'application/json',
-        ...(storageMode === 'appDataFolder'
-          ? { parents: ['appDataFolder'] }
-          : { parents: [await this.ensureAppFolderId()] }),
+        ...(storageMode === 'appDataFolder' ? { parents: ['appDataFolder'] } : { parents: [await this.ensureAppFolderId()] }),
       };
       const createRes = await this.apiFetch('https://www.googleapis.com/drive/v3/files', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(metadata),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metadata),
       });
-      const created = await createRes.json();
-      fileId = created.id;
+      fileId = (await createRes.json()).id;
     }
-
-    const uploadRes = await this.apiFetch(
-      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
-      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: cleanPayload }
-    );
+    const uploadRes = await this.apiFetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: cleanPayload,
+    });
     const updated = await uploadRes.json();
     return { fileId: updated.id || fileId, modifiedTime: updated.modifiedTime || new Date().toISOString() };
   },
@@ -563,9 +582,7 @@ const googleDriveClient = {
     const token = this.accessToken;
     this.accessToken = '';
     this.tokenExpiresAt = 0;
-    if (token && window.google?.accounts?.oauth2?.revoke) {
-      window.google.accounts.oauth2.revoke(token, () => {});
-    }
+    if (token && window.google?.accounts?.oauth2?.revoke) window.google.accounts.oauth2.revoke(token, () => {});
   },
 };
 
@@ -619,11 +636,8 @@ export default function App() {
   const createBackupSnapshot = useCallback((label = 'Manual Backup') => {
     setData((prev) => {
       const snap = {
-        id: uid('bkp'),
-        label,
-        createdAt: new Date().toISOString(),
-        txCount: prev.transactions.length,
-        payload: JSON.stringify({ ...prev, backups: [] }),
+        id: uid('bkp'), label, createdAt: new Date().toISOString(),
+        txCount: prev.transactions.length, payload: JSON.stringify({ ...prev, backups: [] }),
       };
       return { ...prev, backups: [snap, ...(prev.backups || [])].slice(0, 10) };
     });
@@ -632,9 +646,7 @@ export default function App() {
   const connectGoogleDrive = useCallback(async (customPrefs = null) => {
     setAuthBusy(true);
     try {
-      if (!navigator.onLine) {
-        throw new Error('You are offline. Reconnect to the internet before signing in.');
-      }
+      if (!navigator.onLine) throw new Error('You are offline. Reconnect before signing in.');
       const token = await googleDriveClient.requestAccessToken({
         clientId: driveConfig.clientId || DEFAULT_GOOGLE_CLIENT_ID,
         storageMode: driveConfig.storageMode,
@@ -647,43 +659,18 @@ export default function App() {
         const hasSetup = Boolean(remote.workspace.preferences?.onboardingComplete || customPrefs);
         setData({
           ...remote.workspace,
+          receivables: remote.workspace.receivables || [],
           isDemoMode: false,
-          preferences: {
-            ...remote.workspace.preferences,
-            ...(customPrefs || {}),
-            onboardingComplete: hasSetup,
-            autoSync: true,
-          },
+          preferences: { ...remote.workspace.preferences, ...(customPrefs || {}), onboardingComplete: hasSetup, autoSync: true },
         });
-        setDriveConfig((p) => ({
-          ...p,
-          connected: true,
-          userEmail: email,
-          fileId: remote.fileId,
-          lastSyncedAt: remote.modifiedTime || new Date().toISOString(),
-        }));
+        setDriveConfig((p) => ({ ...p, connected: true, userEmail: email, fileId: remote.fileId, lastSyncedAt: remote.modifiedTime || new Date().toISOString() }));
         notify(`Signed in as ${email || 'Google Account'} • Loaded Drive data`);
       } else {
-        // New Google Drive user: start clean with NO demo data
-        const freshWorkspace = createEmptyWorkspace({
-          ...(customPrefs || {}),
-          onboardingComplete: Boolean(customPrefs),
-          autoSync: true,
-        });
+        const freshWorkspace = createEmptyWorkspace({ ...(customPrefs || {}), onboardingComplete: Boolean(customPrefs), autoSync: true });
         const saved = await googleDriveClient.saveWorkspace(freshWorkspace, driveConfig.storageMode, null);
         setData(freshWorkspace);
-        setDriveConfig((p) => ({
-          ...p,
-          connected: true,
-          userEmail: email,
-          fileId: saved.fileId,
-          lastSyncedAt: saved.modifiedTime,
-        }));
-        notify(
-          customPrefs
-            ? `Signed in as ${email || 'Google Account'} • Workspace ready`
-            : `Signed in as ${email || 'Google Account'} • Enter Name, Currency & FY`
-        );
+        setDriveConfig((p) => ({ ...p, connected: true, userEmail: email, fileId: saved.fileId, lastSyncedAt: saved.modifiedTime }));
+        notify(customPrefs ? `Signed in as ${email} • Workspace ready` : `Signed in as ${email} • Enter Name, Currency & FY`);
       }
       if (driveConfig.clientId) window.localStorage?.setItem(CLIENT_ID_STORAGE_KEY, driveConfig.clientId.trim());
     } catch (err) {
@@ -695,10 +682,7 @@ export default function App() {
 
   const skipNextAutoSync = useRef(true);
   useEffect(() => {
-    if (skipNextAutoSync.current) {
-      skipNextAutoSync.current = false;
-      return;
-    }
+    if (skipNextAutoSync.current) { skipNextAutoSync.current = false; return; }
     if (!driveConfig.connected || !data.preferences.autoSync || !isOnline || !googleDriveClient.hasValidToken()) return;
     const timer = setTimeout(async () => {
       try {
@@ -729,41 +713,74 @@ export default function App() {
     const totalInvestments = data.investments.reduce((s, i) => s + (i.currentValue || 0), 0);
     const totalInvestedCost = data.investments.reduce((s, i) => s + (i.investedAmount || 0), 0);
     const totalLoans = data.loans.reduce((s, l) => s + (l.outstanding || 0), 0);
+    const pendingReceivables = (data.receivables || [])
+      .filter((r) => r.status === 'pending' || r.status === 'partial')
+      .reduce((s, r) => s + Math.max(0, (r.originalAmount || 0) - (r.receivedAmount || 0)), 0);
+
     const availableMoney = cash + bank + wallets;
-    const totalAssets = availableMoney + totalInvestments;
+    const totalAssets = availableMoney + totalInvestments + pendingReceivables;
     const totalLiabilities = ccOutstanding + totalLoans;
     const netWorth = totalAssets - totalLiabilities;
 
     const currentMonth = getMonthKey(todayISO());
-    let mIncome = 0, mExpense = 0, mInvestment = 0;
+    let mIncome = 0, mInvestment = 0;
     for (const tx of data.transactions) {
       if (getMonthKey(tx.date) !== currentMonth) continue;
       if (tx.type === 'income' || tx.type === 'interest' || tx.type === 'dividend') mIncome += tx.amount;
-      else if (tx.type === 'expense') mExpense += tx.amount;
-      else if (tx.type === 'refund') mExpense -= tx.amount;
       else if (tx.type === 'investment') mInvestment += tx.amount;
     }
-    mExpense = Math.max(0, mExpense);
+    const mExpense = computeNetExpense(data.transactions, data.receivables, currentMonth);
     const mSavings = mIncome - mExpense;
     const mNetCashFlow = mIncome - mExpense - mInvestment;
     const savingsRate = mIncome > 0 ? Math.round((mSavings / mIncome) * 100) : 0;
 
     return {
       cash, bank, wallets, ccOutstanding, totalInvestments, totalInvestedCost, totalLoans,
-      availableMoney, totalAssets, totalLiabilities, netWorth, mIncome, mExpense,
-      mInvestment, mSavings, mNetCashFlow, savingsRate, currentMonth
+      pendingReceivables, availableMoney, totalAssets, totalLiabilities, netWorth,
+      mIncome, mExpense, mInvestment, mSavings, mNetCashFlow, savingsRate, currentMonth
     };
-  }, [data.accounts, data.transactions, data.investments, data.loans, balances]);
+  }, [data.accounts, data.transactions, data.investments, data.loans, data.receivables, balances]);
 
-  const saveTransaction = useCallback((tx) => {
+  const saveTransaction = useCallback((tx, splitShares = []) => {
     setData((prev) => {
       const exists = prev.transactions.some((t) => t.id === tx.id);
-      const updated = exists
-        ? prev.transactions.map((t) => (t.id === tx.id ? tx : t))
-        : [{ ...tx, id: tx.id || uid('tx') }, ...prev.transactions];
-      return { ...prev, lastModified: new Date().toISOString(), transactions: updated };
+      const savedTx = { ...tx, id: tx.id || uid('tx') };
+      const updatedTx = exists
+        ? prev.transactions.map((t) => (t.id === savedTx.id ? savedTx : t))
+        : [savedTx, ...prev.transactions];
+
+      const srcAcc = prev.accounts.find((a) => a.id === savedTx.sourceAccountId);
+      const isCC = srcAcc?.type === 'credit_card';
+
+      const createdReceivables = !exists && savedTx.type === 'expense' && splitShares.length > 0
+        ? splitShares
+            .filter((s) => s.personName.trim() && toPaise(s.amountStr) > 0)
+            .map((s) => ({
+              id: uid('rcv'),
+              personName: s.personName.trim(),
+              title: savedTx.description || savedTx.merchant || 'Shared Expense',
+              categoryId: savedTx.categoryId,
+              sourceAccountId: savedTx.sourceAccountId,
+              sourceWasCreditCard: isCC,
+              transactionId: savedTx.id,
+              date: savedTx.date,
+              originalAmount: toPaise(s.amountStr),
+              receivedAmount: 0,
+              status: 'pending',
+              receivedAccountId: '',
+              settledDate: '',
+              notes: isCC ? 'Charged to credit card — settle full bill on card, receive share in cash/bank.' : '',
+            }))
+        : [];
+
+      return {
+        ...prev,
+        lastModified: new Date().toISOString(),
+        transactions: updatedTx,
+        receivables: [...createdReceivables, ...(prev.receivables || [])],
+      };
     });
-    notify(tx.id ? 'Transaction updated' : 'Transaction recorded');
+    notify(splitShares.length > 0 ? 'Expense saved & split into receivables' : (tx.id ? 'Transaction updated' : 'Transaction recorded'));
   }, [notify]);
 
   const deleteTransaction = useCallback((txId) => {
@@ -780,10 +797,15 @@ export default function App() {
   }, [notify]);
 
   const dueRecurringCount = useMemo(() => data.recurring.filter((r) => r.active && r.nextDueDate <= todayISO()).length, [data.recurring]);
+  const pendingReceivablesCount = useMemo(
+    () => (data.receivables || []).filter((r) => r.status === 'pending' || r.status === 'partial').length,
+    [data.receivables]
+  );
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+    { id: 'receivables', label: 'Receivables & Splits', icon: Users },
     { id: 'accounts', label: 'Accounts', icon: Landmark },
     { id: 'cards', label: 'Credit Cards', icon: CreditCard },
     { id: 'investments', label: 'Investments', icon: TrendingUp },
@@ -800,22 +822,11 @@ export default function App() {
     return (
       <div className={isDark ? 'dark' : ''}>
         <FrontPageOnboarding
-          theme={theme}
-          isOnline={isOnline}
-          authBusy={authBusy}
-          driveConnected={driveConfig.connected}
-          driveEmail={driveConfig.userEmail}
-          initialName={data.preferences.displayName}
-          initialCurrency={data.preferences.currency}
-          initialFy={data.preferences.financialYear}
+          theme={theme} isOnline={isOnline} authBusy={authBusy}
+          driveConnected={driveConfig.connected} driveEmail={driveConfig.userEmail}
+          initialName={data.preferences.displayName} initialCurrency={data.preferences.currency} initialFy={data.preferences.financialYear}
           onGoogleSignIn={(prefs) => connectGoogleDrive(prefs)}
-          onStartFresh={(prefs) => {
-            setData((prev) => ({
-              ...createEmptyWorkspace({ ...prefs, onboardingComplete: true, autoSync: true }),
-              categories: prev.categories || [...DEFAULT_CATEGORIES],
-            }));
-            notify('Workspace ready');
-          }}
+          onStartFresh={(prefs) => setData((prev) => ({ ...createEmptyWorkspace({ ...prefs, onboardingComplete: true, autoSync: true }), categories: prev.categories || [...DEFAULT_CATEGORIES] }))}
           onLoadDemo={() => { setData(createDemoWorkspace()); notify('Demo workspace loaded'); }}
         />
       </div>
@@ -825,6 +836,7 @@ export default function App() {
   return (
     <div className={`${isDark ? 'dark' : ''} min-h-screen w-full`}>
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+        {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 h-screen">
           <div className="p-5 flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800">
             <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${theme.primary}`}><Wallet className="w-5 h-5" /></div>
@@ -837,6 +849,7 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeNav === item.id;
+              const badge = item.id === 'recurring' ? dueRecurringCount : item.id === 'receivables' ? pendingReceivablesCount : 0;
               return (
                 <button
                   key={item.id}
@@ -845,8 +858,8 @@ export default function App() {
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
-                  {item.id === 'recurring' && dueRecurringCount > 0 && (
-                    <span className="ml-auto px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-bold">{dueRecurringCount}</span>
+                  {badge > 0 && (
+                    <span className="ml-auto px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500 text-white font-bold">{badge}</span>
                   )}
                 </button>
               );
@@ -871,6 +884,7 @@ export default function App() {
           </div>
         </aside>
 
+        {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="fixed inset-0 bg-slate-950/60" onClick={() => setMobileMenuOpen(false)} />
@@ -916,6 +930,7 @@ export default function App() {
           <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
             {activeNav === 'dashboard' && <DashboardView data={data} financials={financials} fmt={fmt} theme={theme} cur={cur} onNavigate={setActiveNav} />}
             {activeNav === 'transactions' && <TransactionsView data={data} fmt={fmt} theme={theme} onAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} onEdit={(tx) => { setEditingTx(tx); setShowQuickAdd(true); }} onDelete={deleteTransaction} onDuplicate={(tx) => saveTransaction({ ...tx, id: uid('tx'), date: todayISO(), description: `${tx.description} (Copy)` })} />}
+            {activeNav === 'receivables' && <ReceivablesView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
             {activeNav === 'accounts' && <AccountsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
             {activeNav === 'cards' && <CreditCardsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
             {activeNav === 'investments' && <InvestmentsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} cur={cur} onConfirm={setConfirmDialog} notify={notify} />}
@@ -932,9 +947,7 @@ export default function App() {
                 onConnectDrive={() => connectGoogleDrive()} onCreateBackup={createBackupSnapshot}
                 onLoadDemo={() => { setData(createDemoWorkspace()); notify('Demo workspace loaded'); }}
                 onStartFresh={() => setConfirmDialog({
-                  title: 'Reset to Opening Screen?',
-                  message: 'This opens the front-page setup screen.',
-                  confirmLabel: 'Reset',
+                  title: 'Reset to Opening Screen?', message: 'This opens the front-page setup screen.', confirmLabel: 'Reset',
                   onConfirm: () => { setData((p) => ({ ...p, preferences: { ...p.preferences, onboardingComplete: false } })); setConfirmDialog(null); }
                 })}
               />
@@ -942,8 +955,38 @@ export default function App() {
           </main>
         </div>
 
+        {/* Mobile Bottom Nav */}
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around">
+          {[
+            { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+            { id: 'transactions', label: 'Ledger', icon: ArrowLeftRight },
+            { id: 'quickadd', label: 'Add', icon: Plus, isFab: true },
+            { id: 'receivables', label: 'Splits', icon: Users },
+            { id: 'reports', label: 'Reports', icon: BarChart3 },
+          ].map((item) => {
+            const Icon = item.icon;
+            if (item.isFab) {
+              return (
+                <button key={item.id} onClick={() => { setEditingTx(null); setShowQuickAdd(true); }} className={`-mt-6 w-12 h-12 rounded-2xl flex items-center justify-center shadow-lg ${theme.primary}`}>
+                  <Plus className="w-6 h-6" />
+                </button>
+              );
+            }
+            return (
+              <button key={item.id} onClick={() => setActiveNav(item.id)} className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[11px] font-medium ${activeNav === item.id ? theme.text : 'text-slate-500'}`}>
+                <Icon className="w-5 h-5" />{item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Desktop Floating Quick Add */}
+        <button onClick={() => { setEditingTx(null); setShowQuickAdd(true); }} className={`hidden lg:flex fixed bottom-6 right-6 z-40 items-center gap-2 px-5 py-3.5 rounded-2xl shadow-xl font-semibold text-sm ${theme.primary}`}>
+          <Plus className="w-5 h-5" /> Quick Add
+        </button>
+
         {showQuickAdd && (
-          <QuickAddModal data={data} editingTx={editingTx} theme={theme} cur={cur} onClose={() => { setShowQuickAdd(false); setEditingTx(null); }} onSave={(tx) => { saveTransaction(tx); setShowQuickAdd(false); setEditingTx(null); }} />
+          <QuickAddModal data={data} editingTx={editingTx} theme={theme} cur={cur} onClose={() => { setShowQuickAdd(false); setEditingTx(null); }} onSave={(tx, splits) => { saveTransaction(tx, splits); setShowQuickAdd(false); setEditingTx(null); }} />
         )}
 
         {confirmDialog && (
@@ -951,10 +994,7 @@ export default function App() {
             <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-md w-full p-6 shadow-2xl space-y-4">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="font-bold text-base">{confirmDialog.title}</h3>
-                  <p className="text-sm text-slate-500 mt-1">{confirmDialog.message}</p>
-                </div>
+                <div><h3 className="font-bold text-base">{confirmDialog.title}</h3><p className="text-sm text-slate-500 mt-1">{confirmDialog.message}</p></div>
               </div>
               <div className="flex justify-end gap-2">
                 <button onClick={() => setConfirmDialog(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
@@ -1036,7 +1076,7 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
         <StatCard label="Net Worth" value={fmt(financials.netWorth)} sub="Assets minus Liabilities" icon={Wallet} tone={financials.netWorth >= 0 ? 'default' : 'negative'} />
         <StatCard label="Available Money" value={fmt(financials.availableMoney)} sub={`Cash ${fmt(financials.cash, true)} • Bank ${fmt(financials.bank, true)}`} icon={Landmark} />
         <StatCard label="Credit Card Due" value={fmt(financials.ccOutstanding)} sub="Current liability" icon={CreditCard} tone={financials.ccOutstanding > 0 ? 'negative' : 'positive'} />
-        <StatCard label="Investments & FDs" value={fmt(financials.totalInvestments)} sub={`Cost: ${fmt(financials.totalInvestedCost, true)}`} icon={TrendingUp} tone="positive" />
+        <StatCard label="Pending Splits" value={fmt(financials.pendingReceivables)} sub="Receivable from friends" icon={Users} tone="accent" />
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="p-4 lg:col-span-2">
@@ -1080,7 +1120,7 @@ function DashboardView({ data, financials, fmt, theme, cur, onNavigate }) {
 }
 
 /* ============================================================================
-7. TRANSACTIONS & QUICK ADD
+7. TRANSACTIONS & QUICK ADD MODAL (WITH N-WAY COST SPLITTING)
    ============================================================================ */
 
 function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplicate }) {
@@ -1091,10 +1131,25 @@ function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplica
     return (t.description || '').toLowerCase().includes(q) || (t.merchant || '').toLowerCase().includes(q);
   }).sort((a, b) => b.date.localeCompare(a.date)), [data.transactions, search]);
 
+  const exportCSV = () => {
+    const header = ['Date', 'Type', 'Amount', 'Category', 'Account', 'Description'];
+    const rows = filtered.map((t) => [
+      t.date, t.type, fromPaise(t.amount).toFixed(2),
+      data.categories.find((c) => c.id === t.categoryId)?.name || '',
+      data.accounts.find((a) => a.id === t.sourceAccountId)?.name || '',
+      `"${(t.description || '').replace(/"/g, '""')}"`,
+    ].join(','));
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = `ledgerflow_tx_${todayISO()}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-4">
       <Card className="p-4 flex gap-2 justify-between">
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search transactions..." className="flex-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        <button onClick={exportCSV} className="px-3 py-2 rounded-xl border text-xs font-medium"><Download className="w-3.5 h-3.5 inline mr-1" />CSV</button>
         <button onClick={onAdd} className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>Add</button>
       </Card>
       <Card className="overflow-x-auto">
@@ -1125,26 +1180,63 @@ function TransactionsView({ data, fmt, theme, onAdd, onEdit, onDelete, onDuplica
 
 function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
   const [nl, setNl] = useState('');
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitPeopleCount, setSplitPeopleCount] = useState(2);
+  const [splitRows, setSplitRows] = useState([{ personName: '', amountStr: '' }]);
+
   const [form, setForm] = useState(() => editingTx ? { ...editingTx, amountStr: String(fromPaise(editingTx.amount)) } : {
     type: 'expense', amountStr: '', date: todayISO(), categoryId: 'cat_groceries',
     sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
     destAccountId: '', paymentMethod: 'UPI', merchant: '', description: '', notes: '',
   });
 
+  const syncSplitCount = (n) => {
+    const count = Math.max(2, Math.min(20, Number(n) || 2));
+    setSplitPeopleCount(count);
+    const othersCount = count - 1;
+    const totalPaise = toPaise(form.amountStr);
+    const perPerson = totalPaise > 0 ? (fromPaise(totalPaise) / count).toFixed(2) : '';
+    setSplitRows((prev) => Array.from({ length: othersCount }, (_, idx) => ({
+      personName: prev[idx]?.personName || '',
+      amountStr: prev[idx]?.amountStr || perPerson,
+    })));
+  };
+
+  const applyEqualSplit = () => {
+    const totalPaise = toPaise(form.amountStr);
+    const othersCount = Math.max(1, splitPeopleCount - 1);
+    if (totalPaise <= 0) return;
+    const share = Math.floor(totalPaise / splitPeopleCount);
+    setSplitRows((prev) => Array.from({ length: othersCount }, (_, idx) => ({
+      personName: prev[idx]?.personName || '',
+      amountStr: String(fromPaise(share)),
+    })));
+  };
+
+  const isCreditCardSelected = data.accounts.find((a) => a.id === form.sourceAccountId)?.type === 'credit_card';
+
   const handleSubmit = (e) => {
     e.preventDefault();
     const paise = toPaise(form.amountStr);
     if (paise <= 0 || !form.sourceAccountId) return;
-    onSave({ ...form, id: editingTx?.id || uid('tx'), amount: paise, tags: editingTx?.tags || [] });
+    const finalForm = {
+      ...form,
+      id: editingTx?.id || uid('tx'),
+      amount: paise,
+      paymentMethod: isCreditCardSelected ? 'Credit Card' : form.paymentMethod,
+      tags: editingTx?.tags || (splitEnabled ? ['Split'] : []),
+    };
+    onSave(finalForm, !editingTx && form.type === 'expense' && splitEnabled ? splitRows : []);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-lg w-full p-5 space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
         <div className="flex justify-between items-center">
-          <h3 className="font-bold">{editingTx ? 'Edit Transaction' : 'Quick Add'}</h3>
+          <h3 className="font-bold text-lg">{editingTx ? 'Edit Transaction' : 'Quick Add'}</h3>
           <button onClick={onClose}><X className="w-5 h-5" /></button>
         </div>
+
         {!editingTx && (
           <div className="flex gap-2">
             <input value={nl} onChange={(e) => setNl(e.target.value)} placeholder='e.g. "Spent 450 on dinner"' className="flex-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs" />
@@ -1154,6 +1246,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
             }} className={`px-3 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}><Sparkles className="w-3.5 h-3.5" /></button>
           </div>
         )}
+
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <select value={form.type} onChange={(e) => setForm((p) => ({ ...p, type: e.target.value }))} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
@@ -1162,13 +1255,15 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
             </select>
             <input type="date" required value={form.date} onChange={(e) => setForm((p) => ({ ...p, date: e.target.value }))} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
           </div>
+
           <div className="grid grid-cols-2 gap-3">
-            <input type="number" step="0.01" required value={form.amountStr} onChange={(e) => setForm((p) => ({ ...p, amountStr: e.target.value }))} placeholder={`Amount (${CURRENCIES[cur]?.symbol || cur})`} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold" />
+            <input type="number" step="0.01" required value={form.amountStr} onChange={(e) => setForm((p) => ({ ...p, amountStr: e.target.value }))} placeholder={`Total Amount (${CURRENCIES[cur]?.symbol || cur})`} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold" />
             <select required value={form.sourceAccountId} onChange={(e) => setForm((p) => ({ ...p, sourceAccountId: e.target.value }))} className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
               <option value="">Select Account...</option>
               {data.accounts.filter((a) => !a.archived).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           </div>
+
           {(form.type === 'transfer' || form.type === 'cc_payment') ? (
             <select required value={form.destAccountId} onChange={(e) => setForm((p) => ({ ...p, destAccountId: e.target.value }))} className="w-full px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
               <option value="">Destination Account...</option>
@@ -1179,8 +1274,65 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
               {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           )}
+
           <input value={form.description} onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))} placeholder="Description / Merchant" className="w-full px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-          <div className="flex justify-end gap-2">
+
+          {!editingTx && form.type === 'expense' && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input type="checkbox" checked={splitEnabled} onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSplitEnabled(checked);
+                    if (checked) syncSplitCount(splitPeopleCount);
+                  }} />
+                  <Users className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>Split cost & track receivables</span>
+                </label>
+                {splitEnabled && (
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-slate-500">People:</span>
+                    <input type="number" min="2" max="20" value={splitPeopleCount} onChange={(e) => syncSplitCount(e.target.value)} className="w-14 px-2 py-1 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold" />
+                    <button type="button" onClick={applyEqualSplit} className="px-2 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold">Equal</button>
+                  </div>
+                )}
+              </div>
+
+              {splitEnabled && (
+                <>
+                  {isCreditCardSelected && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      Credit Card selected: full bill stays on the card; friends&apos; shares will be receivable in Cash/Bank/UPI.
+                    </p>
+                  )}
+                  <div className="space-y-2">
+                    {splitRows.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-2 gap-2">
+                        <input
+                          required
+                          value={row.personName}
+                          onChange={(e) => setSplitRows((prev) => prev.map((r, i) => i === idx ? { ...r, personName: e.target.value } : r))}
+                          placeholder={`Person ${idx + 1} name`}
+                          className="px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          required
+                          value={row.amountStr}
+                          onChange={(e) => setSplitRows((prev) => prev.map((r, i) => i === idx ? { ...r, amountStr: e.target.value } : r))}
+                          placeholder="Receivable share"
+                          className="px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
             <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
             <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Save</button>
           </div>
@@ -1191,7 +1343,180 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
 }
 
 /* ============================================================================
-8. ACCOUNTS (EDIT & DELETE + RECONCILE)
+8. RECEIVABLES & SPLITS (RECEIVE IN CASH/BANK + QUIRKY "FRIENDSHIP TAX")
+   ============================================================================ */
+
+function ReceivablesView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm, notify }) {
+  const receivables = data.receivables || [];
+  const assetAccounts = data.accounts.filter((a) => !a.archived && a.type !== 'credit_card' && a.type !== 'fixed_deposit');
+  const [selectedRcv, setSelectedRcv] = useState(null);
+  const [receiveAmountStr, setReceiveAmountStr] = useState('');
+  const [receiveAccountId, setReceiveAccountId] = useState(data.preferences.defaultAccountId || assetAccounts[0]?.id || '');
+
+  const openSettleModal = (rcv) => {
+    const remaining = Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0));
+    setSelectedRcv(rcv);
+    setReceiveAmountStr(String(fromPaise(remaining)));
+    setReceiveAccountId(data.preferences.defaultAccountId || assetAccounts[0]?.id || '');
+  };
+
+  const handleRecordReceived = (e) => {
+    e.preventDefault();
+    if (!selectedRcv || !receiveAccountId) return;
+    const recPaise = toPaise(receiveAmountStr);
+    if (recPaise <= 0) return;
+
+    const newReceivedTotal = (selectedRcv.receivedAmount || 0) + recPaise;
+    const isSettled = newReceivedTotal >= (selectedRcv.originalAmount || 0);
+
+    onSaveTx({
+      id: uid('tx'),
+      date: todayISO(),
+      type: 'refund',
+      amount: recPaise,
+      categoryId: selectedRcv.categoryId || 'cat_dining',
+      sourceAccountId: receiveAccountId,
+      paymentMethod: 'UPI / Cash',
+      merchant: selectedRcv.personName,
+      description: `Split received from ${selectedRcv.personName} (${selectedRcv.title})`,
+      tags: ['Split-Settled'],
+    });
+
+    setData((prev) => ({
+      ...prev,
+      lastModified: new Date().toISOString(),
+      receivables: (prev.receivables || []).map((r) =>
+        r.id === selectedRcv.id
+          ? {
+              ...r,
+              receivedAmount: newReceivedTotal,
+              status: isSettled ? 'settled' : 'partial',
+              receivedAccountId: receiveAccountId,
+              settledDate: todayISO(),
+            }
+          : r
+      ),
+    }));
+
+    setSelectedRcv(null);
+    notify(`Recorded ${fmt(recPaise)} received from ${selectedRcv.personName}`);
+  };
+
+  const markFriendshipTax = (rcv) => {
+    onConfirm({
+      title: `Write off as Friendship Tax?`,
+      message: `Marks ${rcv.personName}'s remaining share (${fmt(Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0)))}) as a Friendship Tax — it stays in your personal expense report and won't be credited to any account.`,
+      confirmLabel: 'Mark Friendship Tax',
+      onConfirm: () => {
+        setData((prev) => ({
+          ...prev,
+          lastModified: new Date().toISOString(),
+          receivables: (prev.receivables || []).map((r) =>
+            r.id === r.id && r.id === rcv.id ? { ...r, status: 'friendship_tax', settledDate: todayISO() } : r
+          ),
+        }));
+        onConfirm(null);
+        notify(`Marked ${rcv.personName}'s share as Friendship Tax`, 'info');
+      },
+    });
+  };
+
+  const pendingTotal = receivables
+    .filter((r) => r.status === 'pending' || r.status === 'partial')
+    .reduce((s, r) => s + Math.max(0, (r.originalAmount || 0) - (r.receivedAmount || 0)), 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard label="Pending Receivables" value={fmt(pendingTotal)} sub="Already excluded from net expense" icon={Users} tone="accent" />
+        <StatCard label="Settled Splits" value={String(receivables.filter((r) => r.status === 'settled').length)} tone="positive" />
+        <StatCard label="Friendship Tax (Absorbed)" value={String(receivables.filter((r) => r.status === 'friendship_tax').length)} sub="Kept in your personal expense" tone="negative" />
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {receivables.length === 0 ? (
+          <Card className="p-8 text-center text-slate-400 col-span-full">No split receivables yet. Enable &quot;Split cost &amp; track receivables&quot; in Quick Add.</Card>
+        ) : receivables.map((rcv) => {
+          const remaining = Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0));
+          const isOpen = rcv.status === 'pending' || r.status === 'partial';
+          return (
+            <Card key={rcv.id} className="p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-indigo-500">{rcv.personName}</span>
+                  <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                    rcv.status === 'settled' ? 'bg-emerald-100 text-emerald-700'
+                      : rcv.status === 'friendship_tax' ? 'bg-amber-100 text-amber-800'
+                      : 'bg-indigo-100 text-indigo-700'
+                  }`}>
+                    {rcv.status === 'friendship_tax' ? 'Friendship Tax' : rcv.status.toUpperCase()}
+                  </span>
+                </div>
+                <h4 className="font-bold text-base">{rcv.title}</h4>
+                <p className="text-xs text-slate-500">
+                  Date: {formatDate(rcv.date, data.preferences.dateFormat)}
+                  {rcv.sourceWasCreditCard ? ' • Paid via Credit Card (settle in Cash/Bank)' : ''}
+                </p>
+              </div>
+
+              <div className="flex items-baseline justify-between">
+                <div>
+                  <div className="text-[11px] text-slate-400">Remaining</div>
+                  <div className="text-xl font-bold">{fmt(remaining)}</div>
+                </div>
+                <div className="text-right text-xs text-slate-500">
+                  <div>Share: {fmt(rcv.originalAmount)}</div>
+                  <div>Received: {fmt(rcv.receivedAmount || 0)}</div>
+                </div>
+              </div>
+
+              {isOpen && (
+                <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button onClick={() => openSettleModal(rcv)} className={`flex-1 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>
+                    <Check className="w-3.5 h-3.5 inline mr-1" /> Mark Received
+                  </button>
+                  <button onClick={() => markFriendshipTax(rcv)} className="px-3 py-2 rounded-xl text-xs font-semibold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                    Friendship Tax
+                  </button>
+                </div>
+              )}
+            </Card>
+          );
+        })}
+      </div>
+
+      {selectedRcv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold">Receive from {selectedRcv.personName}</h3>
+              <button onClick={() => setSelectedRcv(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleRecordReceived} className="space-y-3">
+              <div>
+                <label className="text-xs font-medium text-slate-500">Received In Account (Cash / Bank / UPI)</label>
+                <select required value={receiveAccountId} onChange={(e) => setReceiveAccountId(e.target.value)} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                  {assetAccounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({fmt(balances[a.id] || 0, true)})</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-500">Amount Received (Editable)</label>
+                <input type="number" step="0.01" required value={receiveAmountStr} onChange={(e) => setReceiveAmountStr(e.target.value)} className="w-full mt-1 px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setSelectedRcv(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
+                <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Credit Account</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+9. ACCOUNTS, CREDIT CARDS & INVESTMENTS (FIXED JSX CLOSING TAGS + SIP LINKING)
    ============================================================================ */
 
 function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm, notify }) {
@@ -1213,35 +1538,13 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
     e.preventDefault();
     if (!form.name.trim()) return;
     if (editingAcc) {
-      setData((prev) => ({
-        ...prev,
-        lastModified: new Date().toISOString(),
-        accounts: prev.accounts.map((a) => a.id === editingAcc.id ? { ...a, name: form.name.trim(), type: form.type, institution: form.institution.trim(), openingBalance: toPaise(form.openingBalance), notes: form.notes.trim() } : a),
-      }));
+      setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: prev.accounts.map((a) => a.id === editingAcc.id ? { ...a, name: form.name.trim(), type: form.type, institution: form.institution.trim(), openingBalance: toPaise(form.openingBalance), notes: form.notes.trim() } : a) }));
       notify('Account updated');
     } else {
-      setData((prev) => ({
-        ...prev,
-        lastModified: new Date().toISOString(),
-        accounts: [...prev.accounts, { id: uid('acc'), name: form.name.trim(), type: form.type, institution: form.institution.trim(), openingBalance: toPaise(form.openingBalance), openingDate: todayISO(), currency: prev.preferences.currency, notes: form.notes.trim(), archived: false }],
-      }));
+      setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: [...prev.accounts, { id: uid('acc'), name: form.name.trim(), type: form.type, institution: form.institution.trim(), openingBalance: toPaise(form.openingBalance), openingDate: todayISO(), currency: prev.preferences.currency, notes: form.notes.trim(), archived: false }] }));
       notify('Account added');
     }
-    setEditingAcc(null);
-    setShowAdd(false);
-  };
-
-  const handleDelete = (acc) => {
-    onConfirm({
-      title: `Delete ${acc.name}?`,
-      message: 'This removes the account from your workspace.',
-      confirmLabel: 'Delete',
-      onConfirm: () => {
-        setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: prev.accounts.filter((a) => a.id !== acc.id) }));
-        onConfirm(null);
-        notify('Account deleted', 'info');
-      },
-    });
+    setEditingAcc(null); setShowAdd(false);
   };
 
   return (
@@ -1252,7 +1555,6 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
           <Plus className="w-4 h-4" /> Add Account
         </button>
       </div>
-
       {showAdd && (
         <Card className="p-5">
           <form onSubmit={handleSave} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
@@ -1266,19 +1568,14 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
           </form>
         </Card>
       )}
-
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {visibleAccounts.map((acc) => (
           <Card key={acc.id} className="p-5 space-y-3">
             <div className="flex justify-between items-start">
-              <div>
-                <span className="text-[11px] uppercase font-semibold text-slate-400">{acc.type}</span>
-                <h4 className="font-bold text-base">{acc.name}</h4>
-                <p className="text-xs text-slate-500">{acc.institution || 'Manual Account'}</p>
-              </div>
+              <div><span className="text-[11px] uppercase font-semibold text-slate-400">{acc.type}</span><h4 className="font-bold text-base">{acc.name}</h4><p className="text-xs text-slate-500">{acc.institution || 'Manual Account'}</p></div>
               <div className="flex gap-1">
-                <button onClick={() => openEdit(acc)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"><Edit3 className="w-3.5 h-3.5" /></button>
-                <button onClick={() => handleDelete(acc)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button onClick={() => openEdit(acc)} className="p-1.5 text-slate-500"><Edit3 className="w-3.5 h-3.5" /></button>
+                <button onClick={() => onConfirm({ title: `Delete ${acc.name}?`, message: 'Remove this account?', confirmLabel: 'Delete', onConfirm: () => { setData((p) => ({ ...p, accounts: p.accounts.filter((a) => a.id !== acc.id) })); onConfirm(null); } })} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             </div>
             <div className="text-2xl font-bold">{fmt(balances[acc.id] || 0)}</div>
@@ -1288,7 +1585,6 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
           </Card>
         ))}
       </div>
-
       {reconcileAcc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-md w-full p-6 space-y-4">
@@ -1296,16 +1592,11 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
             <form onSubmit={(e) => {
               e.preventDefault();
               const diff = toPaise(actualStr) - (balances[reconcileAcc.id] || 0);
-              if (diff !== 0) {
-                onSaveTx({ id: uid('tx'), date: todayISO(), type: 'adjustment', amount: Math.abs(diff), direction: diff > 0 ? 'credit' : 'debit', categoryId: 'cat_adjustment', sourceAccountId: reconcileAcc.id, paymentMethod: 'Adjustment', description: 'Reconciliation adjustment' });
-              }
+              if (diff !== 0) onSaveTx({ id: uid('tx'), date: todayISO(), type: 'adjustment', amount: Math.abs(diff), direction: diff > 0 ? 'credit' : 'debit', categoryId: 'cat_adjustment', sourceAccountId: reconcileAcc.id, paymentMethod: 'Adjustment', description: 'Reconciliation adjustment' });
               setReconcileAcc(null);
             }} className="space-y-3">
               <input type="number" step="0.01" required value={actualStr} onChange={(e) => setActualStr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold" />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setReconcileAcc(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
-                <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Apply</button>
-              </div>
+              <div className="flex justify-end gap-2"><button type="button" onClick={() => setReconcileAcc(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button><button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Apply</button></div>
             </form>
           </div>
         </div>
@@ -1313,10 +1604,6 @@ function AccountsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm
     </div>
   );
 }
-
-/* ============================================================================
-9. CREDIT CARDS (EDIT & DELETE + BILLING CYCLE + PAY BILL)
-   ============================================================================ */
 
 function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConfirm, notify }) {
   const cards = data.accounts.filter((a) => a.type === 'credit_card' && !a.archived);
@@ -1330,27 +1617,14 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
 
   const openEdit = (card) => {
     setEditingCard(card);
-    setCardForm({
-      name: card.name, institution: card.institution || '',
-      creditLimitStr: String(fromPaise(card.creditLimit || 0)),
-      usedCreditStr: String(fromPaise(card.openingBalance || 0)),
-      cycleStartDay: card.cycleStartDay || 21, cycleEndDay: card.cycleEndDay || 20, dueDateDay: card.dueDateDay || 10,
-    });
+    setCardForm({ name: card.name, institution: card.institution || '', creditLimitStr: String(fromPaise(card.creditLimit || 0)), usedCreditStr: String(fromPaise(card.openingBalance || 0)), cycleStartDay: card.cycleStartDay || 21, cycleEndDay: card.cycleEndDay || 20, dueDateDay: card.dueDateDay || 10 });
     setShowForm(true);
   };
 
   const handleSaveCard = (e) => {
     e.preventDefault();
     if (!cardForm.name.trim()) return;
-    const patch = {
-      name: cardForm.name.trim(),
-      institution: cardForm.institution.trim() || 'Card Issuer',
-      creditLimit: toPaise(cardForm.creditLimitStr),
-      openingBalance: toPaise(cardForm.usedCreditStr),
-      cycleStartDay: Number(cardForm.cycleStartDay) || 21,
-      cycleEndDay: Number(cardForm.cycleEndDay) || 20,
-      dueDateDay: Number(cardForm.dueDateDay) || 10,
-    };
+    const patch = { name: cardForm.name.trim(), institution: cardForm.institution.trim() || 'Card Issuer', creditLimit: toPaise(cardForm.creditLimitStr), openingBalance: toPaise(cardForm.usedCreditStr), cycleStartDay: Number(cardForm.cycleStartDay) || 21, cycleEndDay: Number(cardForm.cycleEndDay) || 20, dueDateDay: Number(cardForm.dueDateDay) || 10 };
     if (editingCard) {
       setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: prev.accounts.map((a) => a.id === editingCard.id ? { ...a, ...patch } : a) }));
       notify('Credit card updated');
@@ -1358,21 +1632,7 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
       setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: [...prev.accounts, { id: uid('acc_cc'), type: 'credit_card', openingDate: todayISO(), currency: prev.preferences.currency, archived: false, ...patch }] }));
       notify('Credit card added');
     }
-    setEditingCard(null);
-    setShowForm(false);
-  };
-
-  const handleDeleteCard = (card) => {
-    onConfirm({
-      title: `Delete ${card.name}?`,
-      message: 'This removes the credit card from your workspace.',
-      confirmLabel: 'Delete',
-      onConfirm: () => {
-        setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), accounts: prev.accounts.filter((a) => a.id !== card.id) }));
-        onConfirm(null);
-        notify('Credit card deleted', 'info');
-      },
-    });
+    setEditingCard(null); setShowForm(false);
   };
 
   return (
@@ -1380,13 +1640,12 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
       <div className="flex flex-wrap justify-between items-center gap-2">
         <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-xs flex items-center gap-2 flex-1">
           <Info className="w-4 h-4 shrink-0" />
-          <span>Card bills settle as liability transfers and are never double-counted as expenses.</span>
+          <span>Card bills settle as liability transfers; split shares from friends should be received in Cash/Bank/UPI.</span>
         </div>
         <button onClick={() => { setEditingCard(null); setCardForm({ name: '', institution: '', creditLimitStr: '', usedCreditStr: '', cycleStartDay: 21, cycleEndDay: 20, dueDateDay: 10 }); setShowForm((s) => !s); }} className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold ${theme.primary}`}>
           <Plus className="w-4 h-4" /> Add Credit Card
         </button>
       </div>
-
       {showForm && (
         <Card className="p-5">
           <form onSubmit={handleSaveCard} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
@@ -1401,7 +1660,6 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
           </form>
         </Card>
       )}
-
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {cards.map((card) => {
           const due = Math.max(0, balances[card.id] || 0);
@@ -1409,13 +1667,10 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
           return (
             <Card key={card.id} className="p-5 space-y-3">
               <div className="flex justify-between items-start">
-                <div>
-                  <span className="text-xs text-slate-400">{card.institution}</span>
-                  <h4 className="font-bold text-lg">{card.name}</h4>
-                </div>
+                <div><span className="text-xs text-slate-400">{card.institution}</span><h4 className="font-bold text-lg">{card.name}</h4></div>
                 <div className="flex gap-1">
-                  <button onClick={() => openEdit(card)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"><Edit3 className="w-3.5 h-3.5" /></button>
-                  <button onClick={() => handleDeleteCard(card)} className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <button onClick={() => openEdit(card)} className="p-1.5 text-slate-500"><Edit3 className="w-3.5 h-3.5" /></button>
+                  <button onClick={() => onConfirm({ title: `Delete ${card.name}?`, message: 'Remove card?', confirmLabel: 'Delete', onConfirm: () => { setData((p) => ({ ...p, accounts: p.accounts.filter((a) => a.id !== card.id) })); onConfirm(null); } })} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1430,7 +1685,6 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
           );
         })}
       </div>
-
       {payCard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border max-w-md w-full p-6 space-y-4">
@@ -1444,10 +1698,7 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
                 {bankAccounts.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
               </select>
               <input type="number" step="0.01" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold" />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setPayCard(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button>
-                <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Record</button>
-              </div>
+              <div className="flex justify-end gap-2"><button type="button" onClick={() => setPayCard(null)} className="px-4 py-2 rounded-xl text-sm bg-slate-100 dark:bg-slate-800">Cancel</button><button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>Record</button></div>
             </form>
           </div>
         </div>
@@ -1455,10 +1706,6 @@ function CreditCardsView({ data, setData, balances, fmt, theme, onSaveTx, onConf
     </div>
   );
 }
-
-/* ============================================================================
-10. INVESTMENTS & FIXED DEPOSITS (EDIT & DELETE + SIP LINKING)
-   ============================================================================ */
 
 function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, notify }) {
   const [showAdd, setShowAdd] = useState(false);
@@ -1500,8 +1747,7 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
 
     if (editingInv) {
       setData((prev) => ({
-        ...prev,
-        lastModified: new Date().toISOString(),
+        ...prev, lastModified: new Date().toISOString(),
         investments: prev.investments.map((i) => i.id === editingInv.id ? {
           ...i, name: form.name.trim(), type: form.type, purchaseDate: form.purchaseDate,
           maturityDate: isFD ? form.maturityDate : '', tenureMonths: isFD ? (Number(form.tenureMonthsStr) || 12) : null,
@@ -1523,11 +1769,12 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
         id: uid('tx'), date: newInv.purchaseDate, type: 'investment', amount: invPaise, categoryId: 'cat_investment',
         sourceAccountId: form.sourceAccountId, paymentMethod: 'NEFT/IMPS', description: `${isFD ? 'FD' : 'Investment'}: ${newInv.name}`,
       }] : [];
+      const dom = Math.max(1, Math.min(31, Number(form.sipDayOfMonth) || 1));
       const newRec = !isFD && form.createLinkedSip ? [{
         id: uid('rec'), name: `${newInv.name} SIP`, type: 'investment', amount: toPaise(form.sipAmountStr) || invPaise,
         categoryId: 'cat_investment', sourceAccountId: form.sourceAccountId || fundingAccounts[0]?.id || '',
-        linkedInvestmentId: invId, frequency: 'monthly', dayOfMonth: Number(form.sipDayOfMonth) || 1,
-        nextDueDate: initialDueDateForSchedule('monthly', todayISO(), Number(form.sipDayOfMonth) || 1), mode: 'confirm', active: true,
+        linkedInvestmentId: invId, frequency: 'monthly', dayOfMonth: dom,
+        nextDueDate: initialDueDateForSchedule('monthly', todayISO(), dom), mode: 'confirm', active: true,
       }] : [];
       setData((prev) => ({
         ...prev, lastModified: new Date().toISOString(),
@@ -1535,8 +1782,7 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
       }));
       notify('Investment saved');
     }
-    setEditingInv(null);
-    setShowAdd(false);
+    setEditingInv(null); setShowAdd(false);
   };
 
   return (
@@ -1574,44 +1820,25 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
             ) : (
               <input type="number" step="any" value={form.unitsStr} onChange={(e) => setForm((p) => ({ ...p, unitsStr: e.target.value }))} placeholder="Units" className="px-3 py-2 rounded-xl border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
             )}
-{!editingInv && form.type !== 'fixed_deposit' && (
-  <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 space-y-2">
-    <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-      <input
-        type="checkbox"
-        checked={form.createLinkedSip}
-        onChange={(e) => setForm((p) => ({ ...p, createLinkedSip: e.target.checked }))}
-      />
-      <span>Link a recurring monthly SIP to this investment</span>
-    </label>
-    {form.createLinkedSip && (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-        <div>
-          <label className="text-[11px] text-slate-500">Monthly SIP Amount</label>
-          <input
-            type="number"
-            step="0.01"
-            value={form.sipAmountStr}
-            onChange={(e) => setForm((p) => ({ ...p, sipAmountStr: e.target.value }))}
-            placeholder={form.investedStr || '5000'}
-            className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-          />
-        </div>
-        <div>
-          <label className="text-[11px] text-slate-500">SIP Day of Month (1–31)</label>
-          <input
-            type="number"
-            min="1"
-            max="31"
-            value={form.sipDayOfMonth}
-            onChange={(e) => setForm((p) => ({ ...p, sipDayOfMonth: e.target.value }))}
-            className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-          />
-        </div>
-      </div>
-    )}
-  </div>
-)}
+            {!editingInv && form.type !== 'fixed_deposit' && (
+              <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input type="checkbox" checked={form.createLinkedSip} onChange={(e) => setForm((p) => ({ ...p, createLinkedSip: e.target.checked }))} />
+                  <span>Link a recurring monthly SIP to this investment</span>
+                </label>
+                {form.createLinkedSip && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <input type="number" step="0.01" value={form.sipAmountStr} onChange={(e) => setForm((p) => ({ ...p, sipAmountStr: e.target.value }))} placeholder={form.investedStr || 'Monthly SIP Amount'} className="px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                    <input type="number" min="1" max="31" value={form.sipDayOfMonth} onChange={(e) => setForm((p) => ({ ...p, sipDayOfMonth: e.target.value }))} placeholder="SIP Day (1–31)" className="px-2.5 py-1.5 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                  </div>
+                )}
+              </div>
+            )}
+            <button type="submit" className={`px-4 py-2 rounded-xl text-sm font-semibold ${theme.primary}`}>{editingInv ? 'Update' : 'Save'}</button>
+          </form>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard label="Total Invested" value={fmt(invested)} icon={PiggyBank} />
         <StatCard label="Current Value" value={fmt(current)} icon={TrendingUp} tone="positive" />
@@ -1634,10 +1861,7 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
                   <td className="py-3 px-4 text-right font-bold">{fmt(inv.currentValue)}</td>
                   <td className="py-3 px-4 text-right space-x-1">
                     <button onClick={() => openEdit(inv)} className="p-1.5 text-slate-500"><Edit3 className="w-3.5 h-3.5 inline" /></button>
-                    <button onClick={() => onConfirm({
-                      title: `Delete ${inv.name}?`, message: 'Remove this holding.', confirmLabel: 'Delete',
-                      onConfirm: () => { setData((p) => ({ ...p, investments: p.investments.filter((x) => x.id !== inv.id) })); onConfirm(null); notify('Deleted', 'info'); }
-                    })} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5 inline" /></button>
+                    <button onClick={() => onConfirm({ title: `Delete ${inv.name}?`, message: 'Remove this holding?', confirmLabel: 'Delete', onConfirm: () => { setData((p) => ({ ...p, investments: p.investments.filter((x) => x.id !== inv.id) })); onConfirm(null); notify('Deleted', 'info'); } })} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5 inline" /></button>
                   </td>
                 </tr>
               ))}
@@ -1660,7 +1884,7 @@ function InvestmentsView({ data, setData, balances, fmt, theme, cur, onConfirm, 
 }
 
 /* ============================================================================
-11. BUDGETS (ADD, EDIT, DELETE & ROLLOVER)
+10. BUDGETS, RECURRING & SIP, LOANS, REPORTS, NET WORTH, GOALS & SETTINGS
    ============================================================================ */
 
 function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
@@ -1673,12 +1897,8 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
     e.preventDefault();
     if (!limitStr) return;
     const entry = { id: editingId || uid('bud'), categoryId: catId, monthlyLimit: toPaise(limitStr), rollover };
-    setData((prev) => ({
-      ...prev, lastModified: new Date().toISOString(),
-      budgets: editingId ? prev.budgets.map((b) => (b.id === editingId ? entry : b)) : [...prev.budgets.filter((b) => b.categoryId !== catId), entry],
-    }));
-    setEditingId(null); setLimitStr(''); setRollover(false);
-    notify('Budget saved');
+    setData((prev) => ({ ...prev, lastModified: new Date().toISOString(), budgets: editingId ? prev.budgets.map((b) => (b.id === editingId ? entry : b)) : [...prev.budgets.filter((b) => b.categoryId !== catId), entry] }));
+    setEditingId(null); setLimitStr(''); setRollover(false); notify('Budget saved');
   };
 
   const prevMonth = prevMonthKey(financials.currentMonth);
@@ -1695,13 +1915,12 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
           <button type="submit" className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}>{editingId ? 'Update' : 'Set Budget'}</button>
         </form>
       </Card>
-
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {data.budgets.map((b) => {
           const cat = data.categories.find((c) => c.id === b.categoryId);
-          const prevSpent = Math.max(0, data.transactions.filter((t) => getMonthKey(t.date) === prevMonth && t.categoryId === b.categoryId && (t.type === 'expense' || t.type === 'refund')).reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0));
+          const prevSpent = computeNetExpense(data.transactions, data.receivables, prevMonth, b.categoryId);
           const effectiveLimit = b.monthlyLimit + (b.rollover ? Math.max(0, b.monthlyLimit - prevSpent) : 0);
-          const spent = Math.max(0, data.transactions.filter((t) => getMonthKey(t.date) === financials.currentMonth && t.categoryId === b.categoryId && (t.type === 'expense' || t.type === 'refund')).reduce((s, t) => s + (t.type === 'refund' ? -t.amount : t.amount), 0));
+          const spent = computeNetExpense(data.transactions, data.receivables, financials.currentMonth, b.categoryId);
           const pct = effectiveLimit > 0 ? Math.round((spent / effectiveLimit) * 100) : 0;
           return (
             <Card key={b.id} className="p-5 space-y-2">
@@ -1721,17 +1940,9 @@ function BudgetsView({ data, setData, financials, fmt, theme, notify }) {
   );
 }
 
-/* ============================================================================
-12. RECURRING & SIP (FIXED CALENDAR DAY + LINKED INVESTMENT & LOAN EMI)
-   ============================================================================ */
-
 function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
   const [showAdd, setShowAdd] = useState(false);
-  const [form, setForm] = useState({
-    name: '', type: 'investment', amountStr: '', categoryId: 'cat_investment',
-    sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
-    linkedInvestmentId: '', linkedLoanId: '', frequency: 'monthly', dayOfMonth: 1, startDate: todayISO(),
-  });
+  const [form, setForm] = useState({ name: '', type: 'investment', amountStr: '', categoryId: 'cat_investment', sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '', linkedInvestmentId: '', linkedLoanId: '', frequency: 'monthly', dayOfMonth: 1, startDate: todayISO() });
 
   const today = todayISO();
   const dueItems = useMemo(() => data.recurring.filter((r) => r.active && r.nextDueDate <= today), [data.recurring, today]);
@@ -1754,8 +1965,7 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
         frequency: form.frequency, dayOfMonth: dom, nextDueDate: nextDue, mode: 'confirm', active: true,
       }, ...prev.recurring],
     }));
-    setShowAdd(false);
-    notify(`Next due ${formatDate(nextDue, data.preferences.dateFormat)}`);
+    setShowAdd(false); notify(`Next due ${formatDate(nextDue, data.preferences.dateFormat)}`);
   };
 
   const confirmItem = (rec) => {
@@ -1763,12 +1973,8 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     const nextDate = computeNextDueDate(rec.nextDueDate, rec.frequency, rec.dayOfMonth);
     setData((prev) => ({
       ...prev, lastModified: new Date().toISOString(),
-      investments: rec.type === 'investment' && rec.linkedInvestmentId
-        ? prev.investments.map((inv) => inv.id === rec.linkedInvestmentId ? { ...inv, investedAmount: (inv.investedAmount || 0) + rec.amount, currentValue: (inv.currentValue || 0) + rec.amount } : inv)
-        : prev.investments,
-      loans: rec.type === 'loan_repayment' && rec.linkedLoanId
-        ? prev.loans.map((loan) => loan.id === rec.linkedLoanId ? { ...loan, outstanding: Math.max(0, (loan.outstanding || 0) - rec.amount), nextDueDate: computeNextDueDate(loan.nextDueDate || today, 'monthly', rec.dayOfMonth) } : loan)
-        : prev.loans,
+      investments: rec.type === 'investment' && rec.linkedInvestmentId ? prev.investments.map((inv) => inv.id === rec.linkedInvestmentId ? { ...inv, investedAmount: (inv.investedAmount || 0) + rec.amount, currentValue: (inv.currentValue || 0) + rec.amount } : inv) : prev.investments,
+      loans: rec.type === 'loan_repayment' && rec.linkedLoanId ? prev.loans.map((loan) => loan.id === rec.linkedLoanId ? { ...loan, outstanding: Math.max(0, (loan.outstanding || 0) - rec.amount), nextDueDate: computeNextDueDate(loan.nextDueDate || today, 'monthly', rec.dayOfMonth) } : loan) : prev.loans,
       recurring: prev.recurring.map((r) => (r.id === rec.id ? { ...r, nextDueDate: nextDate } : r)),
     }));
   };
@@ -1779,7 +1985,6 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
         <p className="text-xs text-slate-500">Only items due on or before today appear under Due for Approval.</p>
         <button onClick={() => setShowAdd((s) => !s)} className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}><Plus className="w-4 h-4 inline mr-1" />Add SIP / EMI</button>
       </div>
-
       {showAdd && (
         <Card className="p-5">
           <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
@@ -1809,7 +2014,6 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
           </form>
         </Card>
       )}
-
       <div className="space-y-2">
         <h3 className="text-xs font-bold uppercase text-amber-600">Due for Approval ({dueItems.length})</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1824,17 +2028,13 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
           ))}
         </div>
       </div>
-
       <div className="space-y-2">
         <h3 className="text-xs font-bold uppercase text-slate-500">Upcoming Schedule ({futureItems.length})</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {futureItems.map((r) => (
             <Card key={r.id} className="p-4 flex justify-between items-center">
               <div><div className="font-bold">{r.name}</div><div className="text-xs text-slate-500">Day {r.dayOfMonth || '—'} • Next {formatDate(r.nextDueDate, data.preferences.dateFormat)}</div></div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold">{fmt(r.amount)}</span>
-                <button onClick={() => setData((p) => ({ ...p, recurring: p.recurring.filter((x) => x.id !== r.id) }))} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
-              </div>
+              <div className="flex items-center gap-2"><span className="font-bold">{fmt(r.amount)}</span><button onClick={() => setData((p) => ({ ...p, recurring: p.recurring.filter((x) => x.id !== r.id) }))} className="p-1.5 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button></div>
             </Card>
           ))}
         </div>
@@ -1843,20 +2043,12 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
   );
 }
 
-/* ============================================================================
-13. LOANS (ADD, EDIT, DELETE & RECORD EMI SPLIT)
-   ============================================================================ */
-
 function LoansView({ data, setData, fmt, theme, onSaveTx, onConfirm, notify }) {
   const [showAdd, setShowAdd] = useState(false);
   const [editingLoan, setEditingLoan] = useState(null);
   const [form, setForm] = useState({ name: '', type: 'personal', principalStr: '', outstandingStr: '', interestRateStr: '', emiStr: '', nextDueDate: todayISO() });
 
-  const openEdit = (l) => {
-    setEditingLoan(l);
-    setForm({ name: l.name, type: l.type, principalStr: String(fromPaise(l.principal || 0)), outstandingStr: String(fromPaise(l.outstanding || 0)), interestRateStr: String(l.interestRate || 0), emiStr: String(fromPaise(l.emi || 0)), nextDueDate: l.nextDueDate || todayISO() });
-    setShowAdd(true);
-  };
+  const openEdit = (l) => { setEditingLoan(l); setForm({ name: l.name, type: l.type, principalStr: String(fromPaise(l.principal || 0)), outstandingStr: String(fromPaise(l.outstanding || 0)), interestRateStr: String(l.interestRate || 0), emiStr: String(fromPaise(l.emi || 0)), nextDueDate: l.nextDueDate || todayISO() }); setShowAdd(true); };
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -1907,15 +2099,11 @@ function LoansView({ data, setData, fmt, theme, onSaveTx, onConfirm, notify }) {
   );
 }
 
-/* ============================================================================
-14. REPORTS, NET WORTH & GOALS (ADD, EDIT, DELETE + QUICK ADD SAVED)
-   ============================================================================ */
-
-function ReportsView({ data, financials, fmt }) {
+function ReportsView({ financials, fmt }) {
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <StatCard label="Income (MTD)" value={fmt(financials.mIncome)} tone="positive" />
-      <StatCard label="Expenses (MTD)" value={fmt(financials.mExpense)} tone="negative" />
+      <StatCard label="Net Expenses (MTD)" value={fmt(financials.mExpense)} sub="Excludes pending splits & friendship tax adjustments" tone="negative" />
       <StatCard label="Investments (MTD)" value={fmt(financials.mInvestment)} tone="accent" />
       <StatCard label="Savings Rate" value={`${financials.savingsRate}%`} />
     </div>
@@ -1927,7 +2115,7 @@ function NetWorthView({ financials, fmt }) {
     <Card className="p-6 text-center space-y-2">
       <div className="text-xs uppercase text-slate-400">Net Worth</div>
       <div className="text-4xl font-extrabold">{fmt(financials.netWorth)}</div>
-      <div className="text-xs text-slate-500">Assets {fmt(financials.totalAssets)} − Liabilities {fmt(financials.totalLiabilities)}</div>
+      <div className="text-xs text-slate-500">Assets (incl. {fmt(financials.pendingReceivables, true)} splits) {fmt(financials.totalAssets)} − Liabilities {fmt(financials.totalLiabilities)}</div>
     </Card>
   );
 }
@@ -1983,18 +2171,13 @@ function GoalsView({ data, setData, fmt, theme, notify }) {
   );
 }
 
-/* ============================================================================
-15. SETTINGS & FRONT-PAGE ONBOARDING
-   ============================================================================ */
-
 function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveConfig, setDriveConfig, onConnectDrive, onCreateBackup, onLoadDemo, onStartFresh }) {
   const [syncing, setSyncing] = useState(false);
 
   const exportJSON = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = `ledgerflow_backup_v${data.schemaVersion}_${todayISO()}.json`; a.click();
+    const a = document.createElement('a'); a.href = url; a.download = `ledgerflow_backup_v${data.schemaVersion}_${todayISO()}.json`; a.click();
     URL.revokeObjectURL(url);
   };
 
@@ -2009,7 +2192,6 @@ function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveC
           </select>
         </div>
       </Card>
-
       <Card className="p-5 space-y-4">
         <div className="flex justify-between items-center">
           <h3 className="font-bold text-base flex items-center gap-2"><FolderSync className="w-4 h-4" /> Google Drive Sync</h3>
@@ -2039,7 +2221,6 @@ function SettingsView({ data, setData, theme, notify, isOnline, authBusy, driveC
           )}
         </div>
       </Card>
-
       <Card className="p-5 flex flex-wrap gap-2">
         <button onClick={exportJSON} className={`px-4 py-2 rounded-xl text-xs font-semibold ${theme.primary}`}><Download className="w-4 h-4 inline mr-1" />Export JSON</button>
         <button onClick={() => { onCreateBackup('Manual Snapshot'); notify('Snapshot saved'); }} className="px-4 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800"><ShieldCheck className="w-4 h-4 inline mr-1" />Save Snapshot</button>
