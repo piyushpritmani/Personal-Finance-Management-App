@@ -1550,7 +1550,7 @@ const markFriendshipTax = (rcv) => {
           <Card className="p-8 text-center text-slate-400 col-span-full">No split receivables yet. Enable &quot;Split cost &amp; track receivables&quot; in Quick Add.</Card>
         ) : receivables.map((rcv) => {
           const remaining = Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0));
-          const isOpen = rcv.status === 'pending' || r.status === 'partial';
+          const isOpen = rcv.status === 'pending' || rcv.status === 'partial';
           return (
             <Card key={rcv.id} className="p-5 flex flex-col justify-between gap-4">
               <div className="space-y-1">
