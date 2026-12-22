@@ -124,20 +124,30 @@ function addMonthsToISO(startISO, monthsToAdd) {
   return new Date(year, month, clampedDay).toISOString().slice(0, 10);
 }
 
+const toLocalISO = (d) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
 function computeNextDueDate(currentDueISO, frequency, dayOfMonth = null) {
   const base = currentDueISO ? new Date(currentDueISO + 'T00:00:00') : new Date();
+  if (Number.isNaN(base.getTime())) return toLocalISO(new Date());
+
   if (frequency === 'daily') {
     base.setDate(base.getDate() + 1);
-    return base.toISOString().slice(0, 10);
+    return toLocalISO(base);
   }
   if (frequency === 'weekly') {
     base.setDate(base.getDate() + 7);
-    return base.toISOString().slice(0, 10);
+    return toLocalISO(base);
   }
-  let stepMonths = 1;
-  if (frequency === 'quarterly') stepMonths = 3;
-  else if (frequency === 'half_yearly') stepMonths = 6;
-  else if (frequency === 'yearly') stepMonths = 12;
+
+  const stepMonths =
+    frequency === 'quarterly' ? 3 :
+    frequency === 'half_yearly' ? 6 :
+    frequency === 'yearly' ? 12 : 1;
 
   const targetMonthIndex = base.getMonth() + stepMonths;
   const year = base.getFullYear() + Math.floor(targetMonthIndex / 12);
@@ -145,7 +155,7 @@ function computeNextDueDate(currentDueISO, frequency, dayOfMonth = null) {
   const maxDay = new Date(year, month + 1, 0).getDate();
   const desiredDay = Number(dayOfMonth) || base.getDate();
   const safeDay = Math.max(1, Math.min(desiredDay, maxDay));
-  return new Date(year, month, safeDay).toISOString().slice(0, 10);
+  return toLocalISO(new Date(year, month, safeDay));
 }
 
 function initialDueDateForSchedule(frequency, startDateISO, dayOfMonth) {
@@ -154,13 +164,12 @@ function initialDueDateForSchedule(frequency, startDateISO, dayOfMonth) {
     const dom = Math.max(1, Math.min(31, Number(dayOfMonth)));
     const ref = new Date((startDateISO || today) + 'T00:00:00');
     const maxDay = new Date(ref.getFullYear(), ref.getMonth() + 1, 0).getDate();
-    const candidate = new Date(ref.getFullYear(), ref.getMonth(), Math.min(dom, maxDay)).toISOString().slice(0, 10);
+    const candidate = toLocalISO(new Date(ref.getFullYear(), ref.getMonth(), Math.min(dom, maxDay)));
     if (candidate >= (startDateISO || today)) return candidate;
     return computeNextDueDate(candidate, 'monthly', dom);
   }
   return startDateISO || today;
 }
-
 /* ============================================================================
 2. DEFAULT CATEGORIES, TYPES & DEMO DATA (SCHEMA v1)
    ============================================================================ */
@@ -235,7 +244,7 @@ const createDemoWorkspace = () => {
     isDemoMode: true,
     lastModified: new Date().toISOString(),
     preferences: {
-      displayName: 'Aarav Sharma',
+      displayName: 'Piyushhii',
       country: 'India',
       currency: 'INR',
       financialYear: 'apr-mar',
@@ -589,7 +598,36 @@ const googleDriveClient = {
 /* ============================================================================
 5. MAIN APP COMPONENT
    ============================================================================ */
-
+class ViewErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(err) {
+    return { hasError: true, message: err?.message || 'Unexpected render error' };
+  }
+  componentDidCatch(err) {
+    console.error('LedgerFlow render error:', err);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-6 rounded-2xl border border-rose-300 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 space-y-3">
+          <div className="font-bold text-base">Something crashed in this view</div>
+          <div className="text-xs opacity-80">{this.state.message}</div>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white"
+          >
+            Recover View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 export default function App() {
   const [data, setData] = useState(() => createDemoWorkspace());
   const [activeNav, setActiveNav] = useState('dashboard');
@@ -602,14 +640,43 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [authBusy, setAuthBusy] = useState(false);
 
-  const [driveConfig, setDriveConfig] = useState(() => ({
-    clientId: (typeof window !== 'undefined' && window.localStorage?.getItem(CLIENT_ID_STORAGE_KEY)) || DEFAULT_GOOGLE_CLIENT_ID,
-    storageMode: 'appDataFolder',
-    connected: false,
-    userEmail: '',
-    fileId: null,
-    lastSyncedAt: null,
-  }));
+const DRIVE_META_KEY = 'ledgerflow_drive_meta_v1';
+  const [driveConfig, setDriveConfig] = useState(() => {
+    let saved = null;
+    try {
+      saved = JSON.parse(window.localStorage?.getItem(DRIVE_META_KEY) || 'null');
+    } catch {
+      saved = null;
+    }
+    return {
+      clientId: (typeof window !== 'undefined' && window.localStorage?.getItem(CLIENT_ID_STORAGE_KEY)) || DEFAULT_GOOGLE_CLIENT_ID,
+      storageMode: saved?.storageMode || 'appDataFolder',
+      connected: false,
+      userEmail: saved?.userEmail || '',
+      fileId: saved?.fileId || null,
+      lastSyncedAt: saved?.lastSyncedAt || null,
+    };
+  });
+
+  useEffect(() => {
+    try {
+      if (driveConfig.userEmail || driveConfig.fileId || driveConfig.lastSyncedAt) {
+        window.localStorage?.setItem(
+          DRIVE_META_KEY,
+          JSON.stringify({
+            storageMode: driveConfig.storageMode,
+            userEmail: driveConfig.userEmail,
+            fileId: driveConfig.fileId,
+            lastSyncedAt: driveConfig.lastSyncedAt,
+          })
+        );
+      } else {
+        window.localStorage?.removeItem(DRIVE_META_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [driveConfig.storageMode, driveConfig.userEmail, driveConfig.fileId, driveConfig.lastSyncedAt]);
 
   const theme = ACCENT_THEMES[data.preferences.accentColor] || ACCENT_THEMES.indigo;
   const isDark = data.preferences.theme === 'dark';
@@ -679,7 +746,31 @@ export default function App() {
       setAuthBusy(false);
     }
   }, [driveConfig.clientId, driveConfig.storageMode, notify]);
-
+const triedSilentRef = useRef(false);
+  useEffect(() => {
+    if (!isOnline || driveConfig.connected || !driveConfig.userEmail || triedSilentRef.current) return;
+    triedSilentRef.current = true;
+    googleDriveClient
+      .requestAccessToken({
+        clientId: driveConfig.clientId || DEFAULT_GOOGLE_CLIENT_ID,
+        storageMode: driveConfig.storageMode,
+        prompt: '',
+      })
+      .then(async (token) => {
+        const email = await googleDriveClient.fetchUserEmail(token);
+        const remote = await googleDriveClient.loadWorkspace(driveConfig.storageMode);
+        setDriveConfig((p) => ({
+          ...p,
+          connected: true,
+          userEmail: email || p.userEmail,
+          fileId: remote?.fileId || p.fileId,
+          lastSyncedAt: remote?.modifiedTime || p.lastSyncedAt,
+        }));
+      })
+      .catch(() => {
+        // Silent refresh blocked or expired; user can tap Sign in with Google
+      });
+  }, [isOnline, driveConfig.connected, driveConfig.userEmail, driveConfig.clientId, driveConfig.storageMode]);
   const skipNextAutoSync = useRef(true);
   useEffect(() => {
     if (skipNextAutoSync.current) { skipNextAutoSync.current = false; return; }
@@ -928,32 +1019,34 @@ export default function App() {
           </header>
 
           <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
-            {activeNav === 'dashboard' && <DashboardView data={data} financials={financials} fmt={fmt} theme={theme} cur={cur} onNavigate={setActiveNav} />}
-            {activeNav === 'transactions' && <TransactionsView data={data} fmt={fmt} theme={theme} onAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} onEdit={(tx) => { setEditingTx(tx); setShowQuickAdd(true); }} onDelete={deleteTransaction} onDuplicate={(tx) => saveTransaction({ ...tx, id: uid('tx'), date: todayISO(), description: `${tx.description} (Copy)` })} />}
-            {activeNav === 'receivables' && <ReceivablesView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
-            {activeNav === 'accounts' && <AccountsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
-            {activeNav === 'cards' && <CreditCardsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
-            {activeNav === 'investments' && <InvestmentsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} cur={cur} onConfirm={setConfirmDialog} notify={notify} />}
-            {activeNav === 'budgets' && <BudgetsView data={data} setData={setData} financials={financials} fmt={fmt} theme={theme} notify={notify} />}
-            {activeNav === 'recurring' && <RecurringView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />}
-            {activeNav === 'loans' && <LoansView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
-            {activeNav === 'reports' && <ReportsView data={data} financials={financials} fmt={fmt} />}
-            {activeNav === 'networth' && <NetWorthView financials={financials} fmt={fmt} />}
-            {activeNav === 'goals' && <GoalsView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />}
-            {activeNav === 'settings' && (
-              <SettingsView
-                data={data} setData={setData} theme={theme} notify={notify}
-                isOnline={isOnline} authBusy={authBusy} driveConfig={driveConfig} setDriveConfig={setDriveConfig}
-                onConnectDrive={() => connectGoogleDrive()} onCreateBackup={createBackupSnapshot}
-                onLoadDemo={() => { setData(createDemoWorkspace()); notify('Demo workspace loaded'); }}
-                onStartFresh={() => setConfirmDialog({
-                  title: 'Reset to Opening Screen?', message: 'This opens the front-page setup screen.', confirmLabel: 'Reset',
-                  onConfirm: () => { setData((p) => ({ ...p, preferences: { ...p.preferences, onboardingComplete: false } })); setConfirmDialog(null); }
-                })}
-              />
-            )}
-          </main>
-        </div>
+            <ViewErrorBoundary>
+              {activeNav === 'dashboard' && <DashboardView data={data} financials={financials} fmt={fmt} theme={theme} cur={cur} onNavigate={setActiveNav} />}
+              {activeNav === 'transactions' && <TransactionsView data={data} fmt={fmt} theme={theme} onAdd={() => { setEditingTx(null); setShowQuickAdd(true); }} onEdit={(tx) => { setEditingTx(tx); setShowQuickAdd(true); }} onDelete={deleteTransaction} onDuplicate={(tx) => saveTransaction({ ...tx, id: uid('tx'), date: todayISO(), description: `${tx.description} (Copy)` })} />}
+              {activeNav === 'receivables' && <ReceivablesView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
+              {activeNav === 'accounts' && <AccountsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
+              {activeNav === 'cards' && <CreditCardsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
+              {activeNav === 'investments' && <InvestmentsView data={data} setData={setData} balances={balances} fmt={fmt} theme={theme} cur={cur} onConfirm={setConfirmDialog} notify={notify} />}
+              {activeNav === 'budgets' && <BudgetsView data={data} setData={setData} financials={financials} fmt={fmt} theme={theme} notify={notify} />}
+              {activeNav === 'recurring' && <RecurringView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} notify={notify} />}
+              {activeNav === 'loans' && <LoansView data={data} setData={setData} fmt={fmt} theme={theme} onSaveTx={saveTransaction} onConfirm={setConfirmDialog} notify={notify} />}
+              {activeNav === 'reports' && <ReportsView data={data} financials={financials} fmt={fmt} />}
+              {activeNav === 'networth' && <NetWorthView financials={financials} fmt={fmt} />}
+              {activeNav === 'goals' && <GoalsView data={data} setData={setData} fmt={fmt} theme={theme} notify={notify} />}
+              {activeNav === 'settings' && (
+                <SettingsView
+                  data={data} setData={setData} theme={theme} notify={notify}
+                  isOnline={isOnline} authBusy={authBusy} driveConfig={driveConfig} setDriveConfig={setDriveConfig}
+                  onConnectDrive={() => connectGoogleDrive()} onCreateBackup={createBackupSnapshot}
+                  onLoadDemo={() => { setData(createDemoWorkspace()); notify('Demo workspace loaded'); }}
+                  onStartFresh={() => setConfirmDialog({
+                    title: 'Reset to Opening Screen?', message: 'This opens the front-page setup screen.', confirmLabel: 'Reset',
+                    onConfirm: () => { setData((p) => ({ ...p, preferences: { ...p.preferences, onboardingComplete: false } })); setConfirmDialog(null); }
+                  })}
+                />
+              )}
+              <ViewErrorBoundary>
+            </main>
+          </div>
 
         {/* Mobile Bottom Nav */}
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around">
@@ -1360,14 +1453,27 @@ function ReceivablesView({ data, setData, balances, fmt, theme, onSaveTx, onConf
     setReceiveAccountId(data.preferences.defaultAccountId || assetAccounts[0]?.id || '');
   };
 
-  const handleRecordReceived = (e) => {
+const handleRecordReceived = (e) => {
     e.preventDefault();
-    if (!selectedRcv || !receiveAccountId) return;
-    const recPaise = toPaise(receiveAmountStr);
-    if (recPaise <= 0) return;
+    if (!selectedRcv) return;
 
-    const newReceivedTotal = (selectedRcv.receivedAmount || 0) + recPaise;
-    const isSettled = newReceivedTotal >= (selectedRcv.originalAmount || 0);
+    const fallbackAccountId = assetAccounts[0]?.id || '';
+    const targetAccountId = receiveAccountId || fallbackAccountId;
+    if (!targetAccountId) {
+      notify('Add a Cash, Savings, or Wallet account first to receive splits.', 'error');
+      return;
+    }
+
+    const remainingBefore = Math.max(0, (selectedRcv.originalAmount || 0) - (selectedRcv.receivedAmount || 0));
+    const parsedPaise = toPaise(receiveAmountStr);
+    const recPaise = Math.min(remainingBefore, Math.max(0, Number.isFinite(parsedPaise) ? parsedPaise : 0));
+    if (recPaise <= 0) {
+      notify('Enter a valid amount greater than 0.', 'error');
+      return;
+    }
+
+    const shortfall = Math.max(0, remainingBefore - recPaise);
+    const nextStatus = shortfall > 0 ? 'friendship_tax' : 'settled';
 
     onSaveTx({
       id: uid('tx'),
@@ -1375,7 +1481,7 @@ function ReceivablesView({ data, setData, balances, fmt, theme, onSaveTx, onConf
       type: 'refund',
       amount: recPaise,
       categoryId: selectedRcv.categoryId || 'cat_dining',
-      sourceAccountId: receiveAccountId,
+      sourceAccountId: targetAccountId,
       paymentMethod: 'UPI / Cash',
       merchant: selectedRcv.personName,
       description: `Split received from ${selectedRcv.personName} (${selectedRcv.title})`,
@@ -1389,9 +1495,9 @@ function ReceivablesView({ data, setData, balances, fmt, theme, onSaveTx, onConf
         r.id === selectedRcv.id
           ? {
               ...r,
-              receivedAmount: newReceivedTotal,
-              status: isSettled ? 'settled' : 'partial',
-              receivedAccountId: receiveAccountId,
+              receivedAmount: (r.receivedAmount || 0) + recPaise,
+              status: nextStatus,
+              receivedAccountId: targetAccountId,
               settledDate: todayISO(),
             }
           : r
@@ -1399,9 +1505,13 @@ function ReceivablesView({ data, setData, balances, fmt, theme, onSaveTx, onConf
     }));
 
     setSelectedRcv(null);
-    notify(`Recorded ${fmt(recPaise)} received from ${selectedRcv.personName}`);
+    setReceiveAmountStr('');
+    notify(
+      shortfall > 0
+        ? `Credited ${fmt(recPaise)}; remaining ${fmt(shortfall)} marked as Friendship Tax`
+        : `Recorded ${fmt(recPaise)} received from ${selectedRcv.personName}`
+    );
   };
-
   const markFriendshipTax = (rcv) => {
     onConfirm({
       title: `Write off as Friendship Tax?`,
@@ -1978,8 +2088,14 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
       recurring: prev.recurring.map((r) => (r.id === rec.id ? { ...r, nextDueDate: nextDate } : r)),
     }));
   };
-  const skipItem = (rec) => {
-    const nextDate = computeNextDueDate(rec.nextDueDate, rec.frequency, rec.dayOfMonth);
+const skipItem = (rec) => {
+    const today = todayISO();
+    let nextDate = computeNextDueDate(rec.nextDueDate || today, rec.frequency, rec.dayOfMonth);
+    let guard = 0;
+    while (nextDate <= today && guard < 24) {
+      nextDate = computeNextDueDate(nextDate, rec.frequency, rec.dayOfMonth);
+      guard += 1;
+    }
     setData((prev) => ({
       ...prev,
       lastModified: new Date().toISOString(),
@@ -1989,7 +2105,6 @@ function RecurringView({ data, setData, fmt, theme, onSaveTx, notify }) {
     }));
     notify(`Skipped ${rec.name} -> next due ${formatDate(nextDate, data.preferences.dateFormat)}`, 'info');
   };
-
   const deleteRecurringItem = (recId) => {
     setData((prev) => ({
       ...prev,
