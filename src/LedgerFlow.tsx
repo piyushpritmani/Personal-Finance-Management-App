@@ -1512,17 +1512,20 @@ const handleRecordReceived = (e) => {
         : `Recorded ${fmt(recPaise)} received from ${selectedRcv.personName}`
     );
   };
-  const markFriendshipTax = (rcv) => {
+const markFriendshipTax = (rcv) => {
+    const remaining = Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0));
     onConfirm({
       title: `Write off as Friendship Tax?`,
-      message: `Marks ${rcv.personName}'s remaining share (${fmt(Math.max(0, (rcv.originalAmount || 0) - (rcv.receivedAmount || 0)))}) as a Friendship Tax — it stays in your personal expense report and won't be credited to any account.`,
+      message: `Marks ${rcv.personName}'s remaining share (${fmt(remaining)}) as a Friendship Tax — it stays in your personal expense report and won't be credited to any account.`,
       confirmLabel: 'Mark Friendship Tax',
       onConfirm: () => {
         setData((prev) => ({
           ...prev,
           lastModified: new Date().toISOString(),
-          receivables: (prev.receivables || []).map((r) =>
-            r.id === r.id && r.id === rcv.id ? { ...r, status: 'friendship_tax', settledDate: todayISO() } : r
+          receivables: (prev.receivables || []).map((item) =>
+            item.id === rcv.id
+              ? { ...item, status: 'friendship_tax', settledDate: todayISO() }
+              : item
           ),
         }));
         onConfirm(null);
@@ -1530,7 +1533,6 @@ const handleRecordReceived = (e) => {
       },
     });
   };
-
   const pendingTotal = receivables
     .filter((r) => r.status === 'pending' || r.status === 'partial')
     .reduce((s, r) => s + Math.max(0, (r.originalAmount || 0) - (r.receivedAmount || 0)), 0);
