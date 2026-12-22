@@ -1044,9 +1044,9 @@ const triedSilentRef = useRef(false);
                   })}
                 />
               )}
-              <ViewErrorBoundary>
-            </main>
-          </div>
+            <ViewErrorBoundary>
+          </main>
+        </div>
 
         {/* Mobile Bottom Nav */}
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around">
