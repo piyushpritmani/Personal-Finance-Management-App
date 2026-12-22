@@ -1276,12 +1276,39 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitPeopleCount, setSplitPeopleCount] = useState(2);
   const [splitRows, setSplitRows] = useState([{ personName: '', amountStr: '' }]);
-
+  const [splitPeopleDraft, setSplitPeopleDraft] = useState(null);
   const [form, setForm] = useState(() => editingTx ? { ...editingTx, amountStr: String(fromPaise(editingTx.amount)) } : {
     type: 'expense', amountStr: '', date: todayISO(), categoryId: 'cat_groceries',
     sourceAccountId: data.preferences.defaultAccountId || data.accounts[0]?.id || '',
     destAccountId: '', paymentMethod: 'UPI', merchant: '', description: '', notes: '',
   });
+  const buildEqualSplits = (totalPaise, count, prevRows = []) => {
+  const safeCount = Math.max(2, Math.min(50, Number(count) || 2));
+  const baseShare = Math.floor(totalPaise / safeCount);
+  const remainder = totalPaise - baseShare * safeCount;
+
+  return Array.from({ length: safeCount }, (_, idx) => ({
+    personName: prevRows[idx]?.personName || `Person ${idx + 1}`,
+    amountStr: fromPaise(baseShare + (idx === 0 ? remainder : 0)),
+  }));
+};
+
+const handlePeopleCountChange = (raw) => {
+  setSplitPeopleDraft(raw);
+  const parsed = Number(raw);
+  if (raw !== '' && Number.isFinite(parsed) && parsed >= 2) {
+    const clamped = Math.min(50, Math.floor(parsed));
+    setSplitPeopleCount(clamped);
+    setSplitRows((prev) => buildEqualSplits(toPaise(form.amountStr), clamped, prev));
+  }
+};
+
+const commitPeopleCountDraft = () => {
+  const parsed = Math.max(2, Math.min(50, Math.floor(Number(splitPeopleDraft) || splitPeopleCount || 2)));
+  setSplitPeopleDraft(null);
+  setSplitPeopleCount(parsed);
+  setSplitRows((prev) => buildEqualSplits(toPaise(form.amountStr), parsed, prev));
+};
 
   const syncSplitCount = (n) => {
     const count = Math.max(2, Math.min(20, Number(n) || 2));
@@ -1295,16 +1322,12 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
     })));
   };
 
-  const applyEqualSplit = () => {
-    const totalPaise = toPaise(form.amountStr);
-    const othersCount = Math.max(1, splitPeopleCount - 1);
-    if (totalPaise <= 0) return;
-    const share = Math.floor(totalPaise / splitPeopleCount);
-    setSplitRows((prev) => Array.from({ length: othersCount }, (_, idx) => ({
-      personName: prev[idx]?.personName || '',
-      amountStr: String(fromPaise(share)),
-    })));
-  };
+const applyEqualSplit = () => {
+  const count = Math.max(2, Math.min(50, Number(splitPeopleDraft ?? splitPeopleCount) || splits.length || 2));
+  setSplitPeopleDraft(null);
+  setSplitPeopleCount(count);
+  setSplits((prev) => buildEqualSplits(toPaise(amountStr), count, prev));
+};
 
   const isCreditCardSelected = data.accounts.find((a) => a.id === form.sourceAccountId)?.type === 'credit_card';
 
@@ -1385,7 +1408,7 @@ function QuickAddModal({ data, editingTx, theme, cur, onClose, onSave }) {
                 {splitEnabled && (
                   <div className="flex items-center gap-1.5 text-xs">
                     <span className="text-slate-500">People:</span>
-                    <input type="number" min="2" max="20" value={splitPeopleCount} onChange={(e) => syncSplitCount(e.target.value)} className="w-14 px-2 py-1 rounded-lg border dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold" />
+                    <input type="number" min="2" max="50" value={splitPeopleDraft ?? splitPeopleCount} onChange={(e) => handlePeopleCountChange(e.target.value)} onBlur={commitPeopleCountDraft} className="w-16 px-2 py-1 rounded-lg border dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold" />
                     <button type="button" onClick={applyEqualSplit} className="px-2 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold">Equal</button>
                   </div>
                 )}
