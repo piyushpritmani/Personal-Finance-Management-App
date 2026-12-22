@@ -1044,7 +1044,7 @@ const triedSilentRef = useRef(false);
                   })}
                 />
               )}
-            <ViewErrorBoundary>
+            </ViewErrorBoundary>
           </main>
         </div>
 
